@@ -204,18 +204,85 @@ class LibraryRepository {
     final ext = streamUrl.toLowerCase().contains('.mp3') ? 'mp3' : 'm4a';
     final filePath = p.join(dlDir.path, '$safeId.$ext');
 
-    await _dio.download(
-      streamUrl,
-      filePath,
-      options: headers != null ? Options(headers: headers) : null,
-      onReceiveProgress: (received, total) {
-        if (total > 0) onProgress?.call(received / total);
-      },
-    );
+    if (streamUrl.contains('googlevideo.com')) {
+      await _downloadInRangeChunks(
+        streamUrl,
+        filePath,
+        headers: headers,
+        onProgress: onProgress,
+      );
+    } else {
+      await _dio.download(
+        streamUrl,
+        filePath,
+        options: headers != null ? Options(headers: headers) : null,
+        onReceiveProgress: (received, total) {
+          if (total > 0) onProgress?.call(received / total);
+        },
+      );
+    }
 
     final updated = track.copyWith(localPath: filePath);
     await upsertTrack(updated);
     return updated;
+  }
+
+  Future<void> _downloadInRangeChunks(
+    String url,
+    String filePath, {
+    Map<String, String>? headers,
+    void Function(double progress)? onProgress,
+  }) async {
+    const chunkSize = 512 * 1024;
+    final outFile = File(filePath);
+    final sink = outFile.openWrite();
+    var start = 0;
+    int? totalLength;
+
+    try {
+      while (totalLength == null || start < totalLength) {
+        final end = totalLength == null
+            ? start + chunkSize - 1
+            : (start + chunkSize - 1).clamp(start, totalLength - 1);
+        final res = await _dio.get<List<int>>(
+          url,
+          options: Options(
+            responseType: ResponseType.bytes,
+            headers: {
+              ...?headers,
+              'Range': 'bytes=$start-$end',
+            },
+          ),
+        );
+        final bytes = res.data ?? const <int>[];
+        if (bytes.isEmpty) break;
+        sink.add(bytes);
+
+        final contentRange = res.headers.value('content-range');
+        if (contentRange != null) {
+          final slash = contentRange.lastIndexOf('/');
+          if (slash >= 0) {
+            totalLength =
+                int.tryParse(contentRange.substring(slash + 1).trim()) ??
+                    totalLength;
+          }
+        } else if (res.statusCode == 200) {
+          totalLength = bytes.length;
+        }
+
+        start += bytes.length;
+        if (totalLength != null && totalLength > 0) {
+          onProgress?.call((start / totalLength).clamp(0.0, 1.0));
+        }
+        if (totalLength == null && bytes.length < chunkSize) break;
+      }
+      await sink.flush();
+    } catch (e) {
+      await sink.close();
+      if (await outFile.exists()) await outFile.delete();
+      rethrow;
+    }
+    await sink.close();
   }
 
   Future<void> deleteDownload(Track track) async {

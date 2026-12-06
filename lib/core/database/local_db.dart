@@ -14,7 +14,7 @@ class LocalDb {
     final path = p.join(dbDir, 'kuroasae.db');
     _db = await openDatabase(
       path,
-      version: 2,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE tracks_cache (
@@ -89,6 +89,9 @@ class LocalDb {
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
           await _createStreamCacheTable(db);
+        }
+        if (oldVersion < 3) {
+          await db.delete('stream_cache');
         }
       },
     );

@@ -223,13 +223,13 @@ class YtMusicProvider implements MusicProvider {
       videoId = _pickBestMatch(track, matches).id;
     }
 
-    // Tier 1: Fast androidSdkless
+    // Tier 1: Fast androidSdkless (verified with Range check before returning)
     final fastUrl = await _tryExplodeClient(
       videoId,
       YoutubeApiClient.androidSdkless,
       timeout: const Duration(seconds: 5),
     );
-    if (fastUrl != null) {
+    if (fastUrl != null && await _verifyRangeOk(fastUrl, playbackHeaders)) {
       return YtExtractedAudio(
         url: fastUrl,
         sourceLabel: 'YT Music Direct',
@@ -253,7 +253,7 @@ class YtMusicProvider implements MusicProvider {
       YoutubeApiClient.tv,
       timeout: const Duration(seconds: 4),
     );
-    if (tvUrl != null) {
+    if (tvUrl != null && await _verifyRangeOk(tvUrl, null)) {
       return YtExtractedAudio(
         url: tvUrl,
         sourceLabel: 'YT Music TV',
@@ -262,6 +262,30 @@ class YtMusicProvider implements MusicProvider {
     }
 
     return null;
+  }
+
+  Future<bool> _verifyRangeOk(
+    String url,
+    Map<String, String>? headers,
+  ) async {
+    try {
+      final res = await _dio.get<List<int>>(
+        url,
+        options: Options(
+          responseType: ResponseType.bytes,
+          validateStatus: (s) => s != null && s < 500,
+          headers: {
+            ...?headers,
+            'Range': 'bytes=0-255',
+          },
+        ),
+      );
+      return res.statusCode != null &&
+          res.statusCode! >= 200 &&
+          res.statusCode! < 300;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<String?> _tryExplodeClient(
