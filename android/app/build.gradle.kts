@@ -44,6 +44,8 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation("com.github.maxrave-dev:PipePipeExtractor:bba8d84453")
     implementation("com.github.maxrave-dev:BravePipeExtractor:991b158fee")
+    implementation("io.github.dokar3:quickjs-kt:1.0.15")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
 

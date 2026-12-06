@@ -7,6 +7,7 @@ import dev.maxrave.pipepipe.extractor.downloader.Downloader as PipeDownloader
 import dev.maxrave.pipepipe.extractor.downloader.Request as PipeRequest
 import dev.maxrave.pipepipe.extractor.downloader.Response as PipeResponse
 import dev.maxrave.pipepipe.extractor.exceptions.ReCaptchaException as PipeReCaptchaException
+import dev.maxrave.pipepipe.extractor.services.youtube.YoutubeApiDecoder
 import dev.maxrave.pipepipe.extractor.stream.StreamInfo as PipeStreamInfo
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -34,11 +35,14 @@ object NewPipeBridge {
             .build()
     }
 
+    private val faradayDecoder by lazy { FaradayDecoder(client) }
+
     @Synchronized
     fun ensureInitialized() {
         if (!initialized) {
             PipeNewPipe.init(PipeOkHttpDownloader(client))
             BraveNewPipe.init(BraveOkHttpDownloader(client))
+            YoutubeApiDecoder.setLocalDecoder(faradayDecoder)
             initialized = true
         }
     }
@@ -46,8 +50,23 @@ object NewPipeBridge {
     fun extractBestAudioUrl(videoId: String): Map<String, Any?>? {
         ensureInitialized()
 
-        // Tier A: PipePipeExtractor (supports api.pipepipe.dev challenge solving)
-        runCatching {
+        // Tier 1: PipePipe + Faraday QuickJS local decoder (SimpMusic Tier 1)
+        YoutubeApiDecoder.setLocalDecoder(faradayDecoder)
+        tryPipePipe(videoId, tierLabel = "Faraday QuickJS")?.let { return it }
+
+        // Tier 2: PipePipe remote decoder at api.pipepipe.dev (SimpMusic Tier 2)
+        YoutubeApiDecoder.setLocalDecoder(null)
+        tryPipePipe(videoId, tierLabel = "PipePipe API")?.let { return it }
+
+        // Tier 3: BravePipeExtractor fallback (SimpMusic Tier 3)
+        return tryBravePipe(videoId)
+    }
+
+    private fun tryPipePipe(
+        videoId: String,
+        tierLabel: String,
+    ): Map<String, Any?>? {
+        return runCatching {
             val info = PipeStreamInfo.getInfo(
                 PipeServiceList.YouTube,
                 "https://music.youtube.com/watch?v=$videoId",
@@ -61,58 +80,76 @@ object NewPipeBridge {
                     }.thenByDescending { it.averageBitrate },
                 )
             for (c in candidates.take(2)) {
-                if (isUrlPlayable(c.content)) {
-                    return mapOf(
+                if (isUrlPlayablePastOneMb(c.content)) {
+                    return@runCatching mapOf(
                         "url" to c.content,
                         "mimeType" to (c.format?.mimeType ?: ""),
                         "bitrate" to c.averageBitrate,
+                        "tier" to tierLabel,
                     )
                 }
             }
-        }
-
-        // Tier B: BravePipeExtractor (independent NewPipe-based fallback)
-        val braveInfo = BraveStreamInfo.getInfo(
-            BraveServiceList.YouTube,
-            "https://www.youtube.com/watch?v=$videoId",
-        )
-        val braveCandidates = braveInfo.audioStreams
-            .filter { it.content.isNotEmpty() }
-            .sortedWith(
-                compareByDescending<org.schabi.newpipe.extractor.stream.AudioStream> {
-                    val mime = it.format?.mimeType?.lowercase() ?: ""
-                    if (mime.contains("mp4") || mime.contains("m4a")) 1 else 0
-                }.thenByDescending { it.averageBitrate },
-            )
-        if (braveCandidates.isEmpty()) return null
-
-        for (c in braveCandidates.take(2)) {
-            if (isUrlPlayable(c.content)) {
-                return mapOf(
-                    "url" to c.content,
-                    "mimeType" to (c.format?.mimeType ?: ""),
-                    "bitrate" to c.averageBitrate,
-                )
-            }
-        }
-        return mapOf(
-            "url" to braveCandidates.first().content,
-            "mimeType" to (braveCandidates.first().format?.mimeType ?: ""),
-            "bitrate" to braveCandidates.first().averageBitrate,
-        )
+            if (tierLabel == "Faraday QuickJS") faradayDecoder.invalidate()
+            null
+        }.getOrNull()
     }
 
-    private fun isUrlPlayable(url: String): Boolean {
+    private fun tryBravePipe(videoId: String): Map<String, Any?>? {
+        return runCatching {
+            val braveInfo = BraveStreamInfo.getInfo(
+                BraveServiceList.YouTube,
+                "https://www.youtube.com/watch?v=$videoId",
+            )
+            val braveCandidates = braveInfo.audioStreams
+                .filter { it.content.isNotEmpty() }
+                .sortedWith(
+                    compareByDescending<org.schabi.newpipe.extractor.stream.AudioStream> {
+                        val mime = it.format?.mimeType?.lowercase() ?: ""
+                        if (mime.contains("mp4") || mime.contains("m4a")) 1 else 0
+                    }.thenByDescending { it.averageBitrate },
+                )
+            for (c in braveCandidates.take(2)) {
+                if (isUrlPlayablePastOneMb(c.content)) {
+                    return@runCatching mapOf(
+                        "url" to c.content,
+                        "mimeType" to (c.format?.mimeType ?: ""),
+                        "bitrate" to c.averageBitrate,
+                        "tier" to "BravePipe",
+                    )
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    /**
+     * Verifies both byte 0 AND past the 1 MB (1,048,576) gate so any throttled/unsolved
+     * stream that stops at ~1 minute is rejected immediately.
+     */
+    private fun isUrlPlayablePastOneMb(url: String): Boolean {
+        val (okStart, totalSize) = probeRange(url, "bytes=0-255")
+        if (!okStart) return false
+        if (totalSize != null && totalSize > 1_100_000L) {
+            val (okPast1Mb, _) = probeRange(url, "bytes=1048576-1048831")
+            return okPast1Mb
+        }
+        return true
+    }
+
+    private fun probeRange(url: String, rangeHeader: String): Pair<Boolean, Long?> {
         return try {
             val req = okhttp3.Request.Builder()
                 .url(url)
-                .header("Range", "bytes=0-255")
+                .header("Range", rangeHeader)
                 .build()
             client.newCall(req).execute().use { res ->
-                res.code in 200..299
+                val ok = res.code in 200..299
+                val cr = res.header("Content-Range")
+                val total = cr?.substringAfterLast('/')?.trim()?.toLongOrNull()
+                ok to total
             }
         } catch (_: Exception) {
-            false
+            false to null
         }
     }
 

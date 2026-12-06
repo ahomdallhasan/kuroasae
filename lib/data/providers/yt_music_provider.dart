@@ -209,10 +209,10 @@ class YtMusicProvider implements MusicProvider {
     return extracted?.url;
   }
 
-  /// 3-tier YouTube stream extraction:
-  /// Tier 1: YoutubeApiClient.androidSdkless (fast PO-token-free path)
-  /// Tier 2: Native Android PipePipeExtractor + BravePipeExtractor (on-device JS solver)
-  /// Tier 3: YoutubeApiClient.tv
+  /// SimpMusic-grade 3-tier YouTube stream extraction:
+  /// Tier 1: Native Android Faraday QuickJS -> PipePipe API -> BravePipe (full track, past 1 MB)
+  /// Tier 2: YoutubeApiClient.androidSdkless (checked past 1 MB)
+  /// Tier 3: YoutubeApiClient.tv (checked past 1 MB)
   Future<YtExtractedAudio?> extractAudio(Track track) async {
     String? videoId;
     if (track.provider == id || track.provider == 'piped') {
@@ -223,7 +223,13 @@ class YtMusicProvider implements MusicProvider {
       videoId = _pickBestMatch(track, matches).id;
     }
 
-    // Tier 1: Fast androidSdkless (verified with Range check before returning)
+    // Tier 1: Native Android Faraday QuickJS / PipePipe / BravePipe
+    final native = await _tryNewPipeNative(videoId);
+    if (native != null) {
+      return native;
+    }
+
+    // Tier 2: androidSdkless (only accepted if playable past 1 MB)
     final fastUrl = await _tryExplodeClient(
       videoId,
       YoutubeApiClient.androidSdkless,
@@ -234,16 +240,6 @@ class YtMusicProvider implements MusicProvider {
         url: fastUrl,
         sourceLabel: 'YT Music Direct',
         headers: playbackHeaders,
-      );
-    }
-
-    // Tier 2: Native Android PipePipe + BravePipe
-    final nativeUrl = await _tryNewPipeNative(videoId);
-    if (nativeUrl != null) {
-      return YtExtractedAudio(
-        url: nativeUrl,
-        sourceLabel: 'YT Native (PipePipe)',
-        headers: null,
       );
     }
 
@@ -269,7 +265,7 @@ class YtMusicProvider implements MusicProvider {
     Map<String, String>? headers,
   ) async {
     try {
-      final res = await _dio.get<List<int>>(
+      final res0 = await _dio.get<List<int>>(
         url,
         options: Options(
           responseType: ResponseType.bytes,
@@ -280,9 +276,34 @@ class YtMusicProvider implements MusicProvider {
           },
         ),
       );
-      return res.statusCode != null &&
-          res.statusCode! >= 200 &&
-          res.statusCode! < 300;
+      if (res0.statusCode == null ||
+          res0.statusCode! < 200 ||
+          res0.statusCode! >= 300) {
+        return false;
+      }
+
+      // Verify past 1 MB gate if total stream size exceeds 1.1 MB
+      final cr = res0.headers.value('content-range');
+      final total = cr != null && cr.contains('/')
+          ? int.tryParse(cr.split('/').last.trim())
+          : null;
+      if (total != null && total > 1100000) {
+        final res1Mb = await _dio.get<List<int>>(
+          url,
+          options: Options(
+            responseType: ResponseType.bytes,
+            validateStatus: (s) => s != null && s < 500,
+            headers: {
+              ...?headers,
+              'Range': 'bytes=1048576-1048831',
+            },
+          ),
+        );
+        return res1Mb.statusCode != null &&
+            res1Mb.statusCode! >= 200 &&
+            res1Mb.statusCode! < 300;
+      }
+      return true;
     } catch (_) {
       return false;
     }
@@ -322,13 +343,20 @@ class YtMusicProvider implements MusicProvider {
     }
   }
 
-  Future<String?> _tryNewPipeNative(String videoId) async {
+  Future<YtExtractedAudio?> _tryNewPipeNative(String videoId) async {
     try {
       final res = await _nativeChannel
           .invokeMapMethod<String, dynamic>('extractAudio', {'videoId': videoId})
-          .timeout(const Duration(seconds: 9));
+          .timeout(const Duration(seconds: 14));
       final url = res?['url'] as String?;
-      if (url != null && url.isNotEmpty) return url;
+      final tier = res?['tier'] as String? ?? 'PipePipe';
+      if (url != null && url.isNotEmpty) {
+        return YtExtractedAudio(
+          url: url,
+          sourceLabel: 'YT ($tier)',
+          headers: null,
+        );
+      }
     } catch (_) {}
     return null;
   }

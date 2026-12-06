@@ -343,7 +343,7 @@ class UnifiedMusicRepository {
       if (cfg.id == 'yt_music') {
         final extracted = await _yt
             .extractAudio(track)
-            .timeout(const Duration(seconds: 12));
+            .timeout(const Duration(seconds: 18));
         sw.stop();
         if (extracted != null && extracted.url.isNotEmpty) {
           onHealthUpdate?.call(cfg.id, sw.elapsedMilliseconds, true, null);

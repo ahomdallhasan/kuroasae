@@ -5,3 +5,4 @@
 -keep class org.schabi.newpipe.** { *; }
 -keep class dev.maxrave.pipepipe.** { *; }
 -keep class com.grack.nanojson.** { *; }
+-keep class com.dokar.quickjs.** { *; }
