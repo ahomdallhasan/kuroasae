@@ -108,6 +108,19 @@ class KuroasaeAudioHandler extends BaseAudioHandler
   Future<void> seek(Duration position) => player.seek(position);
 
   @override
+  Future<void> fastForward() async {
+    final target = player.position + const Duration(seconds: 10);
+    final dur = player.duration;
+    await seek(dur != null && target > dur ? dur : target);
+  }
+
+  @override
+  Future<void> rewind() async {
+    final target = player.position - const Duration(seconds: 10);
+    await seek(target < Duration.zero ? Duration.zero : target);
+  }
+
+  @override
   Future<void> setSpeed(double speed) => player.setSpeed(speed);
 
   @override

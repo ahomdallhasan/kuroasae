@@ -101,6 +101,20 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                       onPressed: () =>
                           setState(() => _showLyrics = !_showLyrics),
                     ),
+                    IconButton(
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white70,
+                        size: 26,
+                      ),
+                      tooltip: 'Stop & Close',
+                      onPressed: () async {
+                        await ref
+                            .read(playerControllerProvider.notifier)
+                            .stopAndClear();
+                        if (context.mounted) Navigator.pop(context);
+                      },
+                    ),
                   ],
                 ),
 
@@ -238,13 +252,16 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
 
                 const SizedBox(height: 6),
 
-                // Playback Controls
+                // Playback Controls (Shuffle, Prev, -10s, Play/Pause, +10s, Next, Repeat)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     IconButton(
+                      constraints: const BoxConstraints(minWidth: 36, minHeight: 44),
+                      padding: EdgeInsets.zero,
                       icon: Icon(
                         Icons.shuffle_rounded,
+                        size: 22,
                         color: player.shuffle ? accent : Colors.white60,
                       ),
                       onPressed: () => ref
@@ -252,17 +269,32 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                           .toggleShuffle(),
                     ),
                     IconButton(
+                      constraints: const BoxConstraints(minWidth: 38, minHeight: 44),
+                      padding: EdgeInsets.zero,
                       icon: const Icon(
                         Icons.skip_previous_rounded,
                         color: Colors.white,
-                        size: 38,
+                        size: 32,
                       ),
                       onPressed: () =>
                           ref.read(playerControllerProvider.notifier).previous(),
                     ),
+                    IconButton(
+                      constraints: const BoxConstraints(minWidth: 38, minHeight: 44),
+                      padding: EdgeInsets.zero,
+                      tooltip: 'Backward 10s',
+                      icon: const Icon(
+                        Icons.replay_10_rounded,
+                        color: Colors.white,
+                        size: 28,
+                      ),
+                      onPressed: () => ref
+                          .read(playerControllerProvider.notifier)
+                          .seekBy(const Duration(seconds: -10)),
+                    ),
                     Container(
-                      width: 66,
-                      height: 66,
+                      width: 62,
+                      height: 62,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: Colors.white,
@@ -275,7 +307,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                       ),
                       child: player.isResolving
                           ? Padding(
-                              padding: const EdgeInsets.all(18),
+                              padding: const EdgeInsets.all(17),
                               child: CircularProgressIndicator(
                                 strokeWidth: 3,
                                 color: accent,
@@ -287,7 +319,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                                     ? Icons.pause_rounded
                                     : Icons.play_arrow_rounded,
                                 color: Colors.black,
-                                size: 38,
+                                size: 36,
                               ),
                               onPressed: () => ref
                                   .read(playerControllerProvider.notifier)
@@ -295,19 +327,37 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                             ),
                     ),
                     IconButton(
+                      constraints: const BoxConstraints(minWidth: 38, minHeight: 44),
+                      padding: EdgeInsets.zero,
+                      tooltip: 'Forward 10s',
+                      icon: const Icon(
+                        Icons.forward_10_rounded,
+                        color: Colors.white,
+                        size: 28,
+                      ),
+                      onPressed: () => ref
+                          .read(playerControllerProvider.notifier)
+                          .seekBy(const Duration(seconds: 10)),
+                    ),
+                    IconButton(
+                      constraints: const BoxConstraints(minWidth: 38, minHeight: 44),
+                      padding: EdgeInsets.zero,
                       icon: const Icon(
                         Icons.skip_next_rounded,
                         color: Colors.white,
-                        size: 38,
+                        size: 32,
                       ),
                       onPressed: () =>
                           ref.read(playerControllerProvider.notifier).next(),
                     ),
                     IconButton(
+                      constraints: const BoxConstraints(minWidth: 36, minHeight: 44),
+                      padding: EdgeInsets.zero,
                       icon: Icon(
                         player.repeatMode == RepeatModeState.one
                             ? Icons.repeat_one_rounded
                             : Icons.repeat_rounded,
+                        size: 22,
                         color: player.repeatMode != RepeatModeState.off
                             ? accent
                             : Colors.white60,

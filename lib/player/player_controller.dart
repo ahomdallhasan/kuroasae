@@ -639,6 +639,21 @@ class PlayerController extends Notifier<PlayerState> {
     await ref.read(audioHandlerProvider).seek(pos);
   }
 
+  Future<void> seekBy(Duration delta) async {
+    var target = state.position + delta;
+    if (target < Duration.zero) {
+      target = Duration.zero;
+    } else if (state.duration > Duration.zero && target > state.duration) {
+      target = state.duration;
+    }
+    await seek(target);
+  }
+
+  Future<void> stopAndClear() async {
+    await ref.read(audioHandlerProvider).stop();
+    state = const PlayerState();
+  }
+
   Future<void> setVolume(double value) async {
     final clamped = value.clamp(0.0, 1.0);
     await ref.read(audioHandlerProvider).player.setVolume(clamped);

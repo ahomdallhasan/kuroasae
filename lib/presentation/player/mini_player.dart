@@ -133,6 +133,22 @@ class MiniPlayer extends ConsumerWidget {
                                 .read(playerControllerProvider.notifier)
                                 .togglePlayPause(),
                           ),
+                        IconButton(
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            color: Colors.white60,
+                            size: 20,
+                          ),
+                          tooltip: 'Stop & Close',
+                          constraints: const BoxConstraints(
+                            minWidth: 32,
+                            minHeight: 36,
+                          ),
+                          padding: EdgeInsets.zero,
+                          onPressed: () => ref
+                              .read(playerControllerProvider.notifier)
+                              .stopAndClear(),
+                        ),
                       ],
                     ),
                   ),
