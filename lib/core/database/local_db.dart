@@ -14,7 +14,7 @@ class LocalDb {
     final path = p.join(dbDir, 'kuroasae.db');
     _db = await openDatabase(
       path,
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE tracks_cache (
@@ -76,6 +76,8 @@ class LocalDb {
           )
         ''');
 
+        await _createStreamCacheTable(db);
+
         for (final cfg in UnifiedMusicRepository.defaultConfigs) {
           await db.insert(
             'server_configs',
@@ -84,7 +86,25 @@ class LocalDb {
           );
         }
       },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await _createStreamCacheTable(db);
+        }
+      },
     );
     return _db!;
+  }
+
+  static Future<void> _createStreamCacheTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS stream_cache (
+        unique_key TEXT PRIMARY KEY,
+        stream_url TEXT NOT NULL,
+        provider_id TEXT NOT NULL,
+        provider_name TEXT NOT NULL,
+        headers_json TEXT,
+        expires_at_ms INTEGER NOT NULL
+      )
+    ''');
   }
 }

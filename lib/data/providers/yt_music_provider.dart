@@ -1,12 +1,27 @@
+import 'package:flutter/services.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 import '../../domain/interfaces/music_provider.dart';
 import '../../domain/models/track.dart';
 
+class YtExtractedAudio {
+  const YtExtractedAudio({
+    required this.url,
+    required this.sourceLabel,
+    this.headers,
+  });
+
+  final String url;
+  final String sourceLabel;
+  final Map<String, String>? headers;
+}
+
 class YtMusicProvider implements MusicProvider {
   YtMusicProvider() : _yt = YoutubeExplode();
 
   final YoutubeExplode _yt;
+  static const MethodChannel _nativeChannel =
+      MethodChannel('com.kuroasae.app/extractor');
 
   static const Map<String, String> playbackHeaders = {
     'User-Agent':
@@ -56,6 +71,15 @@ class YtMusicProvider implements MusicProvider {
 
   @override
   Future<String?> getStreamUrl(Track track) async {
+    final extracted = await extractAudio(track);
+    return extracted?.url;
+  }
+
+  /// SimpMusic-inspired 3-tier YouTube extraction:
+  /// Tier 1: YoutubeApiClient.androidSdkless (fast PO-token-free path)
+  /// Tier 2: Native Android NewPipeExtractor (on-device JS cipher/n solver)
+  /// Tier 3: YoutubeApiClient.tv
+  Future<YtExtractedAudio?> extractAudio(Track track) async {
     String? videoId;
     if (track.provider == id || track.provider == 'piped') {
       videoId = track.id;
@@ -66,49 +90,90 @@ class YtMusicProvider implements MusicProvider {
       videoId = _pickBestMatch(track, matches).id;
     }
 
-    // Use androidSdkless (PO-token free, ~1.4s without watch-page HTML) first
-    StreamManifest? manifest;
+    // Tier 1: Fast androidSdkless
+    final fastUrl = await _tryExplodeClient(
+      videoId,
+      YoutubeApiClient.androidSdkless,
+      timeout: const Duration(seconds: 5),
+    );
+    if (fastUrl != null) {
+      return YtExtractedAudio(
+        url: fastUrl,
+        sourceLabel: 'YT Music Direct',
+        headers: playbackHeaders,
+      );
+    }
+
+    // Tier 2: Native Android NewPipeExtractor (on-device Rhino JS cipher solver)
+    final nativeUrl = await _tryNewPipeNative(videoId);
+    if (nativeUrl != null) {
+      return YtExtractedAudio(
+        url: nativeUrl,
+        sourceLabel: 'YT Native (NewPipe)',
+        headers: null,
+      );
+    }
+
+    // Tier 3: TVHTML5 client
+    final tvUrl = await _tryExplodeClient(
+      videoId,
+      YoutubeApiClient.tv,
+      timeout: const Duration(seconds: 4),
+    );
+    if (tvUrl != null) {
+      return YtExtractedAudio(
+        url: tvUrl,
+        sourceLabel: 'YT Music TV',
+        headers: null,
+      );
+    }
+
+    return null;
+  }
+
+  Future<String?> _tryExplodeClient(
+    String videoId,
+    YoutubeApiClient client, {
+    required Duration timeout,
+  }) async {
     try {
-      manifest = await _yt.videos.streamsClient
+      final manifest = await _yt.videos.streamsClient
           .getManifest(
             videoId,
-            ytClients: [YoutubeApiClient.androidSdkless],
+            ytClients: [client],
             requireWatchPage: false,
           )
-          .timeout(const Duration(seconds: 6));
-    } catch (_) {
-      try {
-        manifest = await _yt.videos.streamsClient
-            .getManifest(
-              videoId,
-              ytClients: [YoutubeApiClient.tv],
-              requireWatchPage: false,
-            )
-            .timeout(const Duration(seconds: 5));
-      } catch (_) {}
-    }
+          .timeout(timeout);
+      final audioStreams = manifest.audioOnly.toList();
+      if (audioStreams.isEmpty) return null;
 
-    if (manifest == null) return null;
-
-    final audioStreams = manifest.audioOnly.toList();
-    if (audioStreams.isEmpty) return null;
-
-    // Prefer mp4a/m4a for maximum ExoPlayer/Media3 compatibility on Android
-    final mp4Streams = audioStreams
-        .where((s) => s.container.name.toLowerCase().contains('mp4'))
-        .toList()
-      ..sort(
+      final mp4Streams = audioStreams
+          .where((s) => s.container.name.toLowerCase().contains('mp4'))
+          .toList()
+        ..sort(
+          (a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond),
+        );
+      if (mp4Streams.isNotEmpty) {
+        return mp4Streams.first.url.toString();
+      }
+      audioStreams.sort(
         (a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond),
       );
-
-    if (mp4Streams.isNotEmpty) {
-      return mp4Streams.first.url.toString();
+      return audioStreams.first.url.toString();
+    } catch (_) {
+      return null;
     }
+  }
 
-    audioStreams.sort(
-      (a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond),
-    );
-    return audioStreams.first.url.toString();
+  Future<String?> _tryNewPipeNative(String videoId) async {
+    try {
+      final res = await _nativeChannel
+          .invokeMapMethod<String, dynamic>('extractAudio', {'videoId': videoId})
+          .timeout(const Duration(seconds: 9));
+      final url = res?['url'] as String?;
+      if (url != null && url.isNotEmpty) return url;
+    } catch (_) {}
+    return null;
   }
 
   Track _pickBestMatch(Track target, List<Track> candidates) {

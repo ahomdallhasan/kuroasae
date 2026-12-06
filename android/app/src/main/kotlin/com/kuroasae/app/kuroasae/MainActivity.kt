@@ -4,11 +4,19 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.ryanheise.audioservice.AudioServiceActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executors
 
 class MainActivity : AudioServiceActivity() {
+    private val extractorExecutor = Executors.newCachedThreadPool()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -22,6 +30,39 @@ class MainActivity : AudioServiceActivity() {
                     arrayOf(Manifest.permission.POST_NOTIFICATIONS),
                     1001
                 )
+            }
+        }
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.kuroasae.app/extractor"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "extractAudio" -> {
+                    val videoId = call.argument<String>("videoId")
+                    if (videoId.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "Missing videoId", null)
+                        return@setMethodCallHandler
+                    }
+                    extractorExecutor.execute {
+                        try {
+                            val data = NewPipeBridge.extractBestAudioUrl(videoId)
+                            mainHandler.post { result.success(data) }
+                        } catch (e: Throwable) {
+                            mainHandler.post {
+                                result.error(
+                                    "EXTRACTION_FAILED",
+                                    e.message ?: e.toString(),
+                                    null
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> result.notImplemented()
             }
         }
     }

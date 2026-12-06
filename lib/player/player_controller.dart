@@ -18,7 +18,9 @@ final audioHandlerProvider = Provider<KuroasaeAudioHandler>((ref) {
 });
 
 final musicRepoProvider = Provider<UnifiedMusicRepository>((ref) {
-  final repo = UnifiedMusicRepository();
+  final repo = UnifiedMusicRepository(
+    libraryRepo: ref.read(libraryRepoProvider),
+  );
   ref.onDispose(repo.dispose);
   return repo;
 });
@@ -353,6 +355,7 @@ class PlayerState {
     this.position = Duration.zero,
     this.duration = Duration.zero,
     this.volume = 1.0,
+    this.speed = 1.0,
     this.shuffle = false,
     this.repeatMode = RepeatModeState.off,
     this.activeServerLabel,
@@ -371,6 +374,7 @@ class PlayerState {
   final Duration position;
   final Duration duration;
   final double volume;
+  final double speed;
   final bool shuffle;
   final RepeatModeState repeatMode;
   final String? activeServerLabel;
@@ -389,6 +393,7 @@ class PlayerState {
     Duration? position,
     Duration? duration,
     double? volume,
+    double? speed,
     bool? shuffle,
     RepeatModeState? repeatMode,
     String? activeServerLabel,
@@ -408,6 +413,7 @@ class PlayerState {
       position: position ?? this.position,
       duration: duration ?? this.duration,
       volume: volume ?? this.volume,
+      speed: speed ?? this.speed,
       shuffle: shuffle ?? this.shuffle,
       repeatMode: repeatMode ?? this.repeatMode,
       activeServerLabel: activeServerLabel ?? this.activeServerLabel,
@@ -488,15 +494,18 @@ class PlayerController extends Notifier<PlayerState> {
     unawaited(_loadArtworkAccent(effectiveTrack));
     unawaited(_loadLyrics(effectiveTrack));
 
-    final resolved = await ref.read(musicRepoProvider).resolvePlayableStream(
-          effectiveTrack,
-          configs: ref.read(serverConfigsProvider),
-          onHealthUpdate: (id, ms, ok, err) {
-            ref
-                .read(serverConfigsProvider.notifier)
-                .updateRuntimeHealth(id, ms, ok, err);
-          },
-        );
+    final repo = ref.read(musicRepoProvider);
+    final configs = ref.read(serverConfigsProvider);
+
+    var resolved = await repo.resolvePlayableStream(
+      effectiveTrack,
+      configs: configs,
+      onHealthUpdate: (id, ms, ok, err) {
+        ref
+            .read(serverConfigsProvider.notifier)
+            .updateRuntimeHealth(id, ms, ok, err);
+      },
+    );
 
     // Abort if user switched songs while resolving
     if (state.currentTrack?.uniqueKey != effectiveTrack.uniqueKey) return;
@@ -509,43 +518,84 @@ class PlayerController extends Notifier<PlayerState> {
       return;
     }
 
+    final handler = ref.read(audioHandlerProvider);
+    final mediaItem = MediaItem(
+      id: effectiveTrack.uniqueKey,
+      title: effectiveTrack.title,
+      artist: effectiveTrack.artist,
+      album: effectiveTrack.album.isEmpty
+          ? resolved.usedProviderName
+          : effectiveTrack.album,
+      duration: effectiveTrack.duration == Duration.zero
+          ? null
+          : effectiveTrack.duration,
+      artUri: effectiveTrack.artworkUrl.isNotEmpty
+          ? Uri.tryParse(effectiveTrack.artworkUrl)
+          : null,
+    );
+
     try {
-      final handler = ref.read(audioHandlerProvider);
       await handler.loadAndPlayTrack(
         uri: resolved.uri,
         isLocalFile: resolved.isLocal,
         headers: resolved.headers,
-        item: MediaItem(
-          id: effectiveTrack.uniqueKey,
-          title: effectiveTrack.title,
-          artist: effectiveTrack.artist,
-          album: effectiveTrack.album.isEmpty
-              ? resolved.usedProviderName
-              : effectiveTrack.album,
-          duration: effectiveTrack.duration == Duration.zero
-              ? null
-              : effectiveTrack.duration,
-          artUri: effectiveTrack.artworkUrl.isNotEmpty
-              ? Uri.tryParse(effectiveTrack.artworkUrl)
-              : null,
-        ),
+        item: mediaItem,
       );
+    } catch (_) {
+      // Auto-recovery on 403 / expired cache / proxy failure
+      await repo.invalidateStream(effectiveTrack.uniqueKey);
+      await handler.clearCachedAudio(effectiveTrack.uniqueKey);
 
-      state = state.copyWith(
-        isResolving: false,
-        activeServerLabel: resolved.usedProviderName,
-        fallbackUsed: resolved.fallbackUsed,
+      resolved = await repo.resolvePlayableStream(
+        effectiveTrack,
+        configs: configs,
+        bypassCache: true,
       );
+      if (state.currentTrack?.uniqueKey != effectiveTrack.uniqueKey) return;
+      if (resolved == null) {
+        state = state.copyWith(
+          isResolving: false,
+          error: 'Playback failed across all servers.',
+        );
+        return;
+      }
 
-      await ref.read(libraryRepoProvider).recordPlay(effectiveTrack);
-      unawaited(ref.read(libraryProvider.notifier).refresh());
-      _prefetchNextInQueue();
-    } catch (e) {
-      state = state.copyWith(
-        isResolving: false,
-        error: 'Playback error: $e',
-      );
+      try {
+        await handler.loadAndPlayTrack(
+          uri: resolved.uri,
+          isLocalFile: resolved.isLocal,
+          headers: resolved.headers,
+          useDiskCache: false,
+          item: mediaItem.copyWith(
+            album: effectiveTrack.album.isEmpty
+                ? resolved.usedProviderName
+                : effectiveTrack.album,
+          ),
+        );
+      } catch (e) {
+        state = state.copyWith(
+          isResolving: false,
+          error: 'Playback error: $e',
+        );
+        return;
+      }
     }
+
+    if (state.speed != 1.0) {
+      await handler.setSpeed(state.speed);
+    }
+
+    state = state.copyWith(
+      isResolving: false,
+      activeServerLabel: resolved.fromCache
+          ? '${resolved.usedProviderName} (Cached)'
+          : resolved.usedProviderName,
+      fallbackUsed: resolved.fallbackUsed,
+    );
+
+    await ref.read(libraryRepoProvider).recordPlay(effectiveTrack);
+    unawaited(ref.read(libraryProvider.notifier).refresh());
+    _prefetchNextInQueue();
   }
 
   Future<void> _loadArtworkAccent(Track track) async {
@@ -593,6 +643,14 @@ class PlayerController extends Notifier<PlayerState> {
     final clamped = value.clamp(0.0, 1.0);
     await ref.read(audioHandlerProvider).player.setVolume(clamped);
     state = state.copyWith(volume: clamped);
+  }
+
+  Future<void> cycleSpeed() async {
+    const speeds = [1.0, 1.25, 1.5, 0.75];
+    final currentIdx = speeds.indexWhere((s) => (s - state.speed).abs() < 0.05);
+    final nextSpeed = speeds[(currentIdx + 1) % speeds.length];
+    await ref.read(audioHandlerProvider).setSpeed(nextSpeed);
+    state = state.copyWith(speed: nextSpeed);
   }
 
   void toggleShuffle() {

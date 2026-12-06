@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -249,4 +250,92 @@ class LibraryRepository {
     }
     await batch.commit(noResult: true);
   }
+
+  Future<CachedStreamRow?> getValidCachedStream(String uniqueKey) async {
+    final db = await LocalDb.instance;
+    final rows = await db.query(
+      'stream_cache',
+      where: 'unique_key = ?',
+      whereArgs: [uniqueKey],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.first;
+    final expiresAtMs = (row['expires_at_ms'] as int?) ?? 0;
+    final nowWithBuffer =
+        DateTime.now().add(const Duration(seconds: 60)).millisecondsSinceEpoch;
+    if (expiresAtMs <= nowWithBuffer) {
+      await db.delete(
+        'stream_cache',
+        where: 'unique_key = ?',
+        whereArgs: [uniqueKey],
+      );
+      return null;
+    }
+
+    Map<String, String>? headers;
+    final rawHeaders = row['headers_json'] as String?;
+    if (rawHeaders != null && rawHeaders.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawHeaders) as Map<String, dynamic>;
+        headers = decoded.map((k, v) => MapEntry(k, v.toString()));
+      } catch (_) {}
+    }
+
+    return CachedStreamRow(
+      streamUrl: row['stream_url'] as String,
+      providerId: row['provider_id'] as String,
+      providerName: row['provider_name'] as String,
+      headers: headers,
+      expiresAtMs: expiresAtMs,
+    );
+  }
+
+  Future<void> saveCachedStream({
+    required String uniqueKey,
+    required String streamUrl,
+    required String providerId,
+    required String providerName,
+    Map<String, String>? headers,
+    required int expiresAtMs,
+  }) async {
+    final db = await LocalDb.instance;
+    await db.insert(
+      'stream_cache',
+      {
+        'unique_key': uniqueKey,
+        'stream_url': streamUrl,
+        'provider_id': providerId,
+        'provider_name': providerName,
+        'headers_json': headers != null ? jsonEncode(headers) : null,
+        'expires_at_ms': expiresAtMs,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> invalidateCachedStream(String uniqueKey) async {
+    final db = await LocalDb.instance;
+    await db.delete(
+      'stream_cache',
+      where: 'unique_key = ?',
+      whereArgs: [uniqueKey],
+    );
+  }
+}
+
+class CachedStreamRow {
+  const CachedStreamRow({
+    required this.streamUrl,
+    required this.providerId,
+    required this.providerName,
+    required this.headers,
+    required this.expiresAtMs,
+  });
+
+  final String streamUrl;
+  final String providerId;
+  final String providerName;
+  final Map<String, String>? headers;
+  final int expiresAtMs;
 }

@@ -1,0 +1,7 @@
+-dontwarn org.mozilla.javascript.**
+-dontwarn java.awt.**
+-dontwarn javax.swing.**
+-dontwarn org.jsoup.**
+-keep class org.schabi.newpipe.** { *; }
+-keep class dev.maxrave.pipepipe.** { *; }
+-keep class com.grack.nanojson.** { *; }

@@ -387,6 +387,23 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                       onPressed: () =>
                           showAddToPlaylistDialog(context, ref, track),
                     ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(44, 36),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                      onPressed: () => ref
+                          .read(playerControllerProvider.notifier)
+                          .cycleSpeed(),
+                      child: Text(
+                        '${player.speed.toStringAsFixed(player.speed == 1.0 ? 1 : 2)}x',
+                        style: TextStyle(
+                          color: player.speed != 1.0 ? accent : Colors.white70,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ),
                     IconButton(
                       icon: const Icon(
                         Icons.queue_music_rounded,
