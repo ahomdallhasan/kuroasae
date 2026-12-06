@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kuroasae/core/utils/formatters.dart';
+import 'package:kuroasae/data/providers/yt_music_provider.dart';
 import 'package:kuroasae/data/repositories/unified_music_repo.dart';
 import 'package:kuroasae/domain/models/track.dart';
 
@@ -59,5 +60,14 @@ void main() {
     expect(res!.uri, 'https://aac.saavncdn.com/430/example_320.mp4');
     expect(res.fallbackUsed, isFalse);
     repo.dispose();
+  });
+
+  test('YtMusicProvider parses WEB_REMIX subtitle and duration cleanly', () {
+    final parsed = YtMusicProvider.parseYtMusicSubtitle(
+      'TK from Ling tosite sigure • Fantastic Magic • 3:59',
+    );
+    expect(parsed.artist, 'TK from Ling tosite sigure');
+    expect(parsed.album, 'Fantastic Magic');
+    expect(parsed.duration, const Duration(minutes: 3, seconds: 59));
   });
 }

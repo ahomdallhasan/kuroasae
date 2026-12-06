@@ -1,6 +1,8 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
+import '../../core/network/dio_client.dart';
 import '../../domain/interfaces/music_provider.dart';
 import '../../domain/models/track.dart';
 
@@ -20,6 +22,8 @@ class YtMusicProvider implements MusicProvider {
   YtMusicProvider() : _yt = YoutubeExplode();
 
   final YoutubeExplode _yt;
+  final Dio _dio = DioClient.instance;
+
   static const MethodChannel _nativeChannel =
       MethodChannel('com.kuroasae.app/extractor');
 
@@ -34,29 +38,159 @@ class YtMusicProvider implements MusicProvider {
   @override
   String get displayName => 'YT Music';
 
+  /// Uses YouTube Music WEB_REMIX InnerTube JSON API directly (~900ms, official audio tracks),
+  /// with fallback to standard YouTube WEB InnerTube search (bypasses youtube_explode_dart getT bug).
   @override
   Future<List<Track>> search(String query, {int limit = 20}) async {
     final cleanQuery = query.trim();
     if (cleanQuery.isEmpty) return const [];
 
-    final searchList = await _yt.search.search(cleanQuery);
-    final tracks = <Track>[];
+    try {
+      final ytmTracks = await _searchYtMusicInnerTube(cleanQuery, limit: limit);
+      if (ytmTracks.isNotEmpty) return ytmTracks;
+    } catch (_) {}
 
-    for (final video in searchList) {
-      if (video.isLive) continue;
-      final dur = video.duration ?? Duration.zero;
-      if (dur.inMinutes > 25 && tracks.length >= 5) continue;
+    return _searchYoutubeWebInnerTube(cleanQuery, limit: limit);
+  }
+
+  Future<List<Track>> _searchYtMusicInnerTube(
+    String query, {
+    required int limit,
+  }) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      'https://music.youtube.com/youtubei/v1/search?prettyPrint=false',
+      options: Options(
+        headers: const {
+          'Origin': 'https://music.youtube.com',
+          'Referer': 'https://music.youtube.com/',
+          'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        },
+      ),
+      data: {
+        'context': {
+          'client': {
+            'clientName': 'WEB_REMIX',
+            'clientVersion': '1.20250312.01.00',
+            'hl': 'en',
+            'gl': 'US',
+          },
+        },
+        'query': query,
+        'params': 'EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D', // Songs filter
+      },
+    );
+
+    final rows = _collectByKey(res.data, 'musicResponsiveListItemRenderer');
+    final tracks = <Track>[];
+    for (final m in rows) {
+      final vid = (m['playlistItemData']?['videoId'] ??
+              m['overlay']?['musicItemThumbnailOverlayRenderer']?['content']
+                  ?['musicPlayButtonRenderer']?['playNavigationEndpoint']
+                  ?['watchEndpoint']?['videoId'] ??
+              '')
+          .toString();
+      if (vid.isEmpty) continue;
+
+      final cols = m['flexColumns'] as List<dynamic>?;
+      final titleRuns = _flexColumnRuns(cols, 0);
+      final title = (titleRuns.firstOrNull as Map<String, dynamic>?)?['text']
+          ?.toString();
+      if (title == null || title.isEmpty) continue;
+
+      final subRuns = _flexColumnRuns(cols, 1);
+      final subText = subRuns
+          .whereType<Map<String, dynamic>>()
+          .map((e) => (e['text'] ?? '').toString())
+          .join('');
+      final parsedMeta = parseYtMusicSubtitle(subText);
+
+      final thumbs = m['thumbnail']?['musicThumbnailRenderer']?['thumbnail']
+          ?['thumbnails'] as List<dynamic>?;
+      var thumbUrl = (thumbs != null && thumbs.isNotEmpty)
+          ? (thumbs.last['url'] ?? '').toString()
+          : 'https://i.ytimg.com/vi/$vid/hqdefault.jpg';
+      if (thumbUrl.contains('lh3.googleusercontent.com') &&
+          thumbUrl.contains('=w')) {
+        thumbUrl = thumbUrl.replaceAll(
+          RegExp(r'=w\d+-h\d+[^&]*'),
+          '=w544-h544-l90-rj',
+        );
+      }
 
       tracks.add(
         Track(
-          id: video.id.value,
-          title: video.title,
-          artist: video.author.replaceAll(' - Topic', '').trim(),
-          album: 'YouTube Music',
-          artworkUrl: video.thumbnails.highResUrl,
+          id: vid,
+          title: title,
+          artist: parsedMeta.artist,
+          album: parsedMeta.album,
+          artworkUrl: thumbUrl,
+          duration: parsedMeta.duration,
+          provider: id,
+          trackUrl: 'https://music.youtube.com/watch?v=$vid',
+        ),
+      );
+      if (tracks.length >= limit) break;
+    }
+    return tracks;
+  }
+
+  Future<List<Track>> _searchYoutubeWebInnerTube(
+    String query, {
+    required int limit,
+  }) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
+      data: {
+        'context': {
+          'client': {
+            'clientName': 'WEB',
+            'clientVersion': '2.20250312.04.00',
+            'hl': 'en',
+            'gl': 'US',
+          },
+        },
+        'query': query,
+        'params': 'EgIQAQ%3D%3D',
+      },
+    );
+
+    final videos = _collectByKey(res.data, 'videoRenderer');
+    final tracks = <Track>[];
+    for (final v in videos) {
+      final vid = (v['videoId'] ?? '').toString();
+      if (vid.isEmpty) continue;
+      final title = ((v['title']?['runs'] as List<dynamic>?)?.firstOrNull
+              ?['text'] ??
+          '')
+          .toString();
+      if (title.isEmpty) continue;
+
+      final author = ((v['ownerText']?['runs'] as List<dynamic>?)?.firstOrNull
+              ?['text'] ??
+          'YouTube')
+          .toString()
+          .replaceAll(' - Topic', '')
+          .trim();
+      final lenText = (v['lengthText']?['simpleText'] ?? '').toString();
+      final dur = parseDurationLabel(lenText);
+      if (dur == Duration.zero) continue; // skip live streams
+
+      final thumbs = v['thumbnail']?['thumbnails'] as List<dynamic>?;
+      final thumbUrl = (thumbs != null && thumbs.isNotEmpty)
+          ? (thumbs.last['url'] ?? '').toString()
+          : 'https://i.ytimg.com/vi/$vid/hqdefault.jpg';
+
+      tracks.add(
+        Track(
+          id: vid,
+          title: title,
+          artist: author,
+          album: 'YouTube',
+          artworkUrl: thumbUrl,
           duration: dur,
           provider: id,
-          trackUrl: video.url,
+          trackUrl: 'https://www.youtube.com/watch?v=$vid',
         ),
       );
       if (tracks.length >= limit) break;
@@ -66,7 +200,7 @@ class YtMusicProvider implements MusicProvider {
 
   @override
   Future<List<Track>> getTrending({int limit = 15}) async {
-    return search('anime opening lofi jpop trending music audio', limit: limit);
+    return search('anime opening lofi jpop trending music', limit: limit);
   }
 
   @override
@@ -75,17 +209,16 @@ class YtMusicProvider implements MusicProvider {
     return extracted?.url;
   }
 
-  /// SimpMusic-inspired 3-tier YouTube extraction:
+  /// 3-tier YouTube stream extraction:
   /// Tier 1: YoutubeApiClient.androidSdkless (fast PO-token-free path)
-  /// Tier 2: Native Android NewPipeExtractor (on-device JS cipher/n solver)
+  /// Tier 2: Native Android PipePipeExtractor + BravePipeExtractor (on-device JS solver)
   /// Tier 3: YoutubeApiClient.tv
   Future<YtExtractedAudio?> extractAudio(Track track) async {
     String? videoId;
     if (track.provider == id || track.provider == 'piped') {
       videoId = track.id;
     } else {
-      final matches =
-          await search('${track.title} ${track.artist} audio', limit: 3);
+      final matches = await search('${track.title} ${track.artist}', limit: 3);
       if (matches.isEmpty) return null;
       videoId = _pickBestMatch(track, matches).id;
     }
@@ -104,12 +237,12 @@ class YtMusicProvider implements MusicProvider {
       );
     }
 
-    // Tier 2: Native Android NewPipeExtractor (on-device Rhino JS cipher solver)
+    // Tier 2: Native Android PipePipe + BravePipe
     final nativeUrl = await _tryNewPipeNative(videoId);
     if (nativeUrl != null) {
       return YtExtractedAudio(
         url: nativeUrl,
-        sourceLabel: 'YT Native (NewPipe)',
+        sourceLabel: 'YT Native (PipePipe)',
         headers: null,
       );
     }
@@ -189,9 +322,85 @@ class YtMusicProvider implements MusicProvider {
   @override
   Future<int> ping() async {
     final sw = Stopwatch()..start();
-    await _yt.search.search('lofi', filter: TypeFilters.video);
+    final tracks = await _searchYtMusicInnerTube('lofi', limit: 1);
     sw.stop();
+    if (tracks.isEmpty) throw Exception('Empty InnerTube response');
     return sw.elapsedMilliseconds;
+  }
+
+  static List<dynamic> _flexColumnRuns(List<dynamic>? cols, int index) {
+    if (cols == null || index >= cols.length) return const [];
+    final item = cols[index];
+    if (item is! Map<String, dynamic>) return const [];
+    final renderer = item['musicResponsiveListItemFlexColumnRenderer'];
+    if (renderer is! Map<String, dynamic>) return const [];
+    final text = renderer['text'];
+    if (text is! Map<String, dynamic>) return const [];
+    final runs = text['runs'];
+    return runs is List<dynamic> ? runs : const [];
+  }
+
+  static List<Map<String, dynamic>> _collectByKey(
+    dynamic node,
+    String targetKey,
+  ) {
+    final out = <Map<String, dynamic>>[];
+    void walk(dynamic n) {
+      if (n is Map<String, dynamic>) {
+        final match = n[targetKey];
+        if (match is Map<String, dynamic>) {
+          out.add(match);
+        } else {
+          for (final v in n.values) {
+            walk(v);
+          }
+        }
+      } else if (n is List) {
+        for (final item in n) {
+          walk(item);
+        }
+      }
+    }
+
+    walk(node);
+    return out;
+  }
+
+  static ({String artist, String album, Duration duration}) parseYtMusicSubtitle(
+    String sub,
+  ) {
+    final parts = sub
+        .split('•')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    var duration = Duration.zero;
+    if (parts.isNotEmpty) {
+      final lastDur = parseDurationLabel(parts.last);
+      if (lastDur > Duration.zero) {
+        duration = lastDur;
+        parts.removeLast();
+      }
+    }
+    final artist = parts.isNotEmpty ? parts.first : 'YouTube Music';
+    final album = parts.length >= 2 ? parts[1] : 'YouTube Music';
+    return (artist: artist, album: album, duration: duration);
+  }
+
+  static Duration parseDurationLabel(String raw) {
+    final parts = raw.trim().split(':').map(int.tryParse).toList();
+    if (parts.any((e) => e == null)) return Duration.zero;
+    if (parts.length == 2) {
+      return Duration(minutes: parts[0]!, seconds: parts[1]!);
+    }
+    if (parts.length == 3) {
+      return Duration(
+        hours: parts[0]!,
+        minutes: parts[1]!,
+        seconds: parts[2]!,
+      );
+    }
+    return Duration.zero;
   }
 
   void dispose() => _yt.close();
