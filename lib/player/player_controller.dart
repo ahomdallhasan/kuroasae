@@ -228,6 +228,7 @@ class LibraryNotifier extends Notifier<LibraryState> {
       await ref.read(libraryRepoProvider).downloadTrack(
         track,
         resolved.uri,
+        headers: resolved.headers,
         onProgress: (p) {
           state = LibraryState(
             favoriteKeys: state.favoriteKeys,
@@ -513,6 +514,7 @@ class PlayerController extends Notifier<PlayerState> {
       await handler.loadAndPlayTrack(
         uri: resolved.uri,
         isLocalFile: resolved.isLocal,
+        headers: resolved.headers,
         item: MediaItem(
           id: effectiveTrack.uniqueKey,
           title: effectiveTrack.title,
@@ -537,6 +539,7 @@ class PlayerController extends Notifier<PlayerState> {
 
       await ref.read(libraryRepoProvider).recordPlay(effectiveTrack);
       unawaited(ref.read(libraryProvider.notifier).refresh());
+      _prefetchNextInQueue();
     } catch (e) {
       state = state.copyWith(
         isResolving: false,
@@ -557,6 +560,19 @@ class PlayerController extends Notifier<PlayerState> {
     final lyrics = await ref.read(lyricsApiProvider).fetchLyrics(track);
     if (state.currentTrack?.uniqueKey == track.uniqueKey) {
       state = state.copyWith(lyrics: lyrics, isLoadingLyrics: false);
+    }
+  }
+
+  void _prefetchNextInQueue() {
+    final nextIdx = state.currentIndex + 1;
+    if (nextIdx >= 0 && nextIdx < state.queue.length) {
+      final nextTrack = state.queue[nextIdx];
+      unawaited(
+        ref.read(musicRepoProvider).prefetchTrack(
+              nextTrack,
+              configs: ref.read(serverConfigsProvider),
+            ),
+      );
     }
   }
 

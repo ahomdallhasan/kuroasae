@@ -65,11 +65,12 @@ class KuroasaeAudioHandler extends BaseAudioHandler
     required String uri,
     required bool isLocalFile,
     required MediaItem item,
+    Map<String, String>? headers,
   }) async {
     mediaItem.add(item);
     final source = isLocalFile
         ? AudioSource.file(uri)
-        : AudioSource.uri(Uri.parse(uri));
+        : AudioSource.uri(Uri.parse(uri), headers: headers);
     await player.setAudioSource(source);
     await player.play();
   }

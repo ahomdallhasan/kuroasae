@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import '../../domain/interfaces/music_provider.dart';
@@ -16,6 +17,7 @@ class ResolvedStream {
     required this.usedProviderName,
     required this.isLocal,
     required this.fallbackUsed,
+    this.headers,
   });
 
   final String uri;
@@ -23,6 +25,7 @@ class ResolvedStream {
   final String usedProviderName;
   final bool isLocal;
   final bool fallbackUsed;
+  final Map<String, String>? headers;
 }
 
 class SearchResponse {
@@ -35,9 +38,16 @@ class SearchResponse {
   final Map<String, String> errorsByProvider;
 }
 
+class _CachedStream {
+  _CachedStream(this.resolved, this.expiresAt);
+  final ResolvedStream resolved;
+  final DateTime expiresAt;
+}
+
 /// Central Multi-Server Engine:
 /// - Searches enabled servers concurrently and merges results.
-/// - Resolves playable audio streams with automatic server fallback.
+/// - Zero-ms cache & direct stream fast path.
+/// - Parallel race fallback across healthy servers when primary fails.
 class UnifiedMusicRepository {
   UnifiedMusicRepository() {
     _yt = YtMusicProvider();
@@ -62,6 +72,8 @@ class UnifiedMusicRepository {
   late final ArchiveProvider _archive;
   late final Map<String, MusicProvider> _providers;
 
+  final Map<String, _CachedStream> _streamCache = {};
+
   static const List<ServerConfig> defaultConfigs = [
     ServerConfig(
       id: 'yt_music',
@@ -72,15 +84,15 @@ class UnifiedMusicRepository {
     ),
     ServerConfig(
       id: 'jiosaavn',
-      name: 'Saavn HD Pool',
-      subtitle: 'Bangla, Hindi & Bollywood 320kbps AAC',
+      name: 'Saavn HD Direct',
+      subtitle: 'Bangla, Hindi & Bollywood 320kbps AAC (~250ms)',
       priority: 2,
       isEnabled: true,
     ),
     ServerConfig(
       id: 'piped',
-      name: 'Piped Multi-Node',
-      subtitle: 'Auto-rotating public YouTube mirror servers',
+      name: 'Invidious / Piped',
+      subtitle: 'Auto-rotating YouTube mirror nodes',
       priority: 3,
       isEnabled: true,
     ),
@@ -139,7 +151,9 @@ class UnifiedMusicRepository {
         final provider = _providers[cfg.id];
         if (provider == null) return;
         try {
-          final items = await provider.search(query, limit: limitPerProvider);
+          final items = await provider
+              .search(query, limit: limitPerProvider)
+              .timeout(const Duration(seconds: 7));
           resultsByProvider[cfg.id] = items;
         } catch (e) {
           errors[cfg.name] = e.toString();
@@ -147,9 +161,8 @@ class UnifiedMusicRepository {
       }),
     );
 
-    // Interleave results across servers by priority so user sees diverse hits at the top
     final merged = <Track>[];
-    final seenTitles = <String>{};
+    final seenIds = <String>{};
     var index = 0;
     while (true) {
       var addedInRound = false;
@@ -158,9 +171,7 @@ class UnifiedMusicRepository {
         if (list == null || index >= list.length) continue;
         addedInRound = true;
         final track = list[index];
-        final dedupKey =
-            '${track.provider}:${track.id}';
-        if (seenTitles.add(dedupKey)) {
+        if (seenIds.add(track.uniqueKey)) {
           merged.add(track);
         }
       }
@@ -186,7 +197,9 @@ class UnifiedMusicRepository {
         final provider = _providers[cfg.id];
         if (provider == null) return;
         try {
-          final list = await provider.getTrending(limit: 10);
+          final list = await provider
+              .getTrending(limit: 10)
+              .timeout(const Duration(seconds: 7));
           all.addAll(list);
         } catch (_) {}
       }),
@@ -194,10 +207,12 @@ class UnifiedMusicRepository {
     return all;
   }
 
-  /// Auto-Fallback Stream Resolver:
-  /// 1. Uses offline downloaded file if available.
-  /// 2. Tries track's own provider first.
-  /// 3. Automatically falls back across all enabled providers in priority order.
+  /// High-speed Auto-Fallback Stream Resolver:
+  /// 1. Offline file if downloaded.
+  /// 2. Memory stream cache (0ms).
+  /// 3. Pre-resolved direct streamUrl from search (0ms for Saavn/Audius).
+  /// 4. Origin provider first.
+  /// 5. Parallel race across all remaining enabled fallback providers.
   Future<ResolvedStream?> resolvePlayableStream(
     Track track, {
     required List<ServerConfig> configs,
@@ -217,52 +232,145 @@ class UnifiedMusicRepository {
       }
     }
 
+    final cached = _streamCache[track.uniqueKey];
+    if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
+      return cached.resolved;
+    }
+
+    if (track.streamUrl != null && track.streamUrl!.isNotEmpty) {
+      final originName = _providers[track.provider]?.displayName ?? track.provider;
+      final resolved = ResolvedStream(
+        uri: track.streamUrl!,
+        usedProviderId: track.provider,
+        usedProviderName: originName,
+        isLocal: false,
+        fallbackUsed: false,
+      );
+      _cacheStream(track.uniqueKey, resolved);
+      return resolved;
+    }
+
     applyConfigs(configs);
 
     final active = configs.where((c) => c.isEnabled).toList()
       ..sort((a, b) => a.priority.compareTo(b.priority));
+    final pool =
+        active.isNotEmpty ? active : defaultConfigs.where((c) => c.isEnabled).toList();
 
-    // Put the track's own origin provider first, then remaining enabled providers
-    final ordered = <ServerConfig>[];
-    final origin = active.where((c) => c.id == track.provider).toList();
-    ordered.addAll(origin);
-    ordered.addAll(active.where((c) => c.id != track.provider));
-
-    // Also include Piped immediately after YT Music if YT Music fails
-    if (ordered.isEmpty) {
-      ordered.addAll(defaultConfigs.where((c) => c.isEnabled));
-    }
-
-    for (final cfg in ordered) {
-      final provider = _providers[cfg.id];
-      if (provider == null) continue;
-      final sw = Stopwatch()..start();
-      try {
-        final url = await provider.getStreamUrl(track);
-        sw.stop();
-        if (url != null && url.isNotEmpty) {
-          onHealthUpdate?.call(cfg.id, sw.elapsedMilliseconds, true, null);
-          return ResolvedStream(
-            uri: url,
-            usedProviderId: cfg.id,
-            usedProviderName: cfg.name,
-            isLocal: false,
-            fallbackUsed: cfg.id != track.provider,
-          );
-        } else {
-          onHealthUpdate?.call(
-            cfg.id,
-            sw.elapsedMilliseconds,
-            false,
-            'No stream returned',
-          );
-        }
-      } catch (e) {
-        sw.stop();
-        onHealthUpdate?.call(cfg.id, sw.elapsedMilliseconds, false, e.toString());
+    // Try origin provider first
+    final originCfg = pool.where((c) => c.id == track.provider).firstOrNull;
+    if (originCfg != null) {
+      final first = await _trySingleProvider(
+        originCfg,
+        track,
+        fallbackUsed: false,
+        onHealthUpdate: onHealthUpdate,
+      );
+      if (first != null) {
+        _cacheStream(track.uniqueKey, first);
+        return first;
       }
     }
+
+    // Race remaining fallback providers concurrently so the fastest healthy one wins!
+    final fallbacks = pool.where((c) => c.id != track.provider).toList();
+    if (fallbacks.isEmpty) return null;
+
+    final winner = await _raceProviders(
+      fallbacks,
+      track,
+      onHealthUpdate: onHealthUpdate,
+    );
+    if (winner != null) {
+      _cacheStream(track.uniqueKey, winner);
+    }
+    return winner;
+  }
+
+  Future<void> prefetchTrack(
+    Track track, {
+    required List<ServerConfig> configs,
+  }) async {
+    if (_streamCache.containsKey(track.uniqueKey)) return;
+    try {
+      await resolvePlayableStream(track, configs: configs);
+    } catch (_) {}
+  }
+
+  Future<ResolvedStream?> _trySingleProvider(
+    ServerConfig cfg,
+    Track track, {
+    required bool fallbackUsed,
+    void Function(String providerId, int latencyMs, bool ok, String? err)?
+        onHealthUpdate,
+  }) async {
+    final provider = _providers[cfg.id];
+    if (provider == null) return null;
+
+    final sw = Stopwatch()..start();
+    try {
+      final url = await provider
+          .getStreamUrl(track)
+          .timeout(const Duration(seconds: 7));
+      sw.stop();
+      if (url != null && url.isNotEmpty) {
+        onHealthUpdate?.call(cfg.id, sw.elapsedMilliseconds, true, null);
+        return ResolvedStream(
+          uri: url,
+          usedProviderId: cfg.id,
+          usedProviderName: cfg.name,
+          isLocal: false,
+          fallbackUsed: fallbackUsed,
+          headers: cfg.id == 'yt_music' ? YtMusicProvider.playbackHeaders : null,
+        );
+      }
+      onHealthUpdate?.call(
+        cfg.id,
+        sw.elapsedMilliseconds,
+        false,
+        'No stream returned',
+      );
+    } catch (e) {
+      sw.stop();
+      onHealthUpdate?.call(cfg.id, sw.elapsedMilliseconds, false, e.toString());
+    }
     return null;
+  }
+
+  Future<ResolvedStream?> _raceProviders(
+    List<ServerConfig> fallbacks,
+    Track track, {
+    void Function(String providerId, int latencyMs, bool ok, String? err)?
+        onHealthUpdate,
+  }) {
+    final completer = Completer<ResolvedStream?>();
+    var remaining = fallbacks.length;
+
+    for (final cfg in fallbacks) {
+      _trySingleProvider(
+        cfg,
+        track,
+        fallbackUsed: true,
+        onHealthUpdate: onHealthUpdate,
+      ).then((res) {
+        if (res != null && !completer.isCompleted) {
+          completer.complete(res);
+          return;
+        }
+        remaining--;
+        if (remaining == 0 && !completer.isCompleted) {
+          completer.complete(null);
+        }
+      });
+    }
+    return completer.future;
+  }
+
+  void _cacheStream(String uniqueKey, ResolvedStream stream) {
+    _streamCache[uniqueKey] = _CachedStream(
+      stream,
+      DateTime.now().add(const Duration(minutes: 20)),
+    );
   }
 
   Future<ServerConfig> pingServer(ServerConfig config) async {
@@ -272,7 +380,7 @@ class UnifiedMusicRepository {
       return config.copyWith(isHealthy: false, lastError: 'Unknown provider');
     }
     try {
-      final ms = await provider.ping();
+      final ms = await provider.ping().timeout(const Duration(seconds: 6));
       return config.copyWith(
         isHealthy: true,
         lastLatencyMs: ms,

@@ -8,6 +8,11 @@ class YtMusicProvider implements MusicProvider {
 
   final YoutubeExplode _yt;
 
+  static const Map<String, String> playbackHeaders = {
+    'User-Agent':
+        'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip',
+  };
+
   @override
   String get id => 'yt_music';
 
@@ -25,7 +30,6 @@ class YtMusicProvider implements MusicProvider {
     for (final video in searchList) {
       if (video.isLive) continue;
       final dur = video.duration ?? Duration.zero;
-      // Skip >25 min podcasts/compilations during music search unless few results
       if (dur.inMinutes > 25 && tracks.length >= 5) continue;
 
       tracks.add(
@@ -56,23 +60,46 @@ class YtMusicProvider implements MusicProvider {
     if (track.provider == id || track.provider == 'piped') {
       videoId = track.id;
     } else {
-      final matches = await search('${track.title} ${track.artist} audio', limit: 3);
+      final matches =
+          await search('${track.title} ${track.artist} audio', limit: 3);
       if (matches.isEmpty) return null;
       videoId = _pickBestMatch(track, matches).id;
     }
 
-    final manifest = await _yt.videos.streamsClient.getManifest(
-      videoId,
-      ytClients: [YoutubeApiClient.androidVr, YoutubeApiClient.ios],
-    );
+    // Use androidSdkless (PO-token free, ~1.4s without watch-page HTML) first
+    StreamManifest? manifest;
+    try {
+      manifest = await _yt.videos.streamsClient
+          .getManifest(
+            videoId,
+            ytClients: [YoutubeApiClient.androidSdkless],
+            requireWatchPage: false,
+          )
+          .timeout(const Duration(seconds: 6));
+    } catch (_) {
+      try {
+        manifest = await _yt.videos.streamsClient
+            .getManifest(
+              videoId,
+              ytClients: [YoutubeApiClient.tv],
+              requireWatchPage: false,
+            )
+            .timeout(const Duration(seconds: 5));
+      } catch (_) {}
+    }
+
+    if (manifest == null) return null;
+
     final audioStreams = manifest.audioOnly.toList();
     if (audioStreams.isEmpty) return null;
 
-    // Prefer m4a/mp4a for maximum ExoPlayer/Media3 stability on Android
+    // Prefer mp4a/m4a for maximum ExoPlayer/Media3 compatibility on Android
     final mp4Streams = audioStreams
         .where((s) => s.container.name.toLowerCase().contains('mp4'))
         .toList()
-      ..sort((a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond));
+      ..sort(
+        (a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond),
+      );
 
     if (mp4Streams.isNotEmpty) {
       return mp4Streams.first.url.toString();

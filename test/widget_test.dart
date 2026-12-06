@@ -37,4 +37,27 @@ void main() {
     expect(configs.first.id, 'yt_music');
     expect(configs.where((c) => c.isEnabled).length, greaterThanOrEqualTo(3));
   });
+
+  test('UnifiedMusicRepository resolves pre-attached streamUrl in zero network calls', () async {
+    final repo = UnifiedMusicRepository();
+    const track = Track(
+      id: 'saavn_1',
+      title: 'Tum Hi Ho',
+      artist: 'Arijit Singh',
+      album: 'Aashiqui 2',
+      artworkUrl: '',
+      duration: Duration(minutes: 4, seconds: 22),
+      provider: 'jiosaavn',
+      trackUrl: 'https://www.jiosaavn.com/song/tum-hi-ho/1',
+      streamUrl: 'https://aac.saavncdn.com/430/example_320.mp4',
+    );
+    final res = await repo.resolvePlayableStream(
+      track,
+      configs: UnifiedMusicRepository.defaultConfigs,
+    );
+    expect(res, isNotNull);
+    expect(res!.uri, 'https://aac.saavncdn.com/430/example_320.mp4');
+    expect(res.fallbackUsed, isFalse);
+    repo.dispose();
+  });
 }

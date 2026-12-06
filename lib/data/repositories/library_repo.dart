@@ -190,6 +190,7 @@ class LibraryRepository {
   Future<Track> downloadTrack(
     Track track,
     String streamUrl, {
+    Map<String, String>? headers,
     void Function(double progress)? onProgress,
   }) async {
     final appDir = await getApplicationDocumentsDirectory();
@@ -205,6 +206,7 @@ class LibraryRepository {
     await _dio.download(
       streamUrl,
       filePath,
+      options: headers != null ? Options(headers: headers) : null,
       onReceiveProgress: (received, total) {
         if (total > 0) onProgress?.call(received / total);
       },

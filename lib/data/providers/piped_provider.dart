@@ -4,17 +4,20 @@ import '../../core/network/dio_client.dart';
 import '../../domain/interfaces/music_provider.dart';
 import '../../domain/models/track.dart';
 
-/// Multi-instance Piped API provider that rotates across healthy public nodes.
+/// Fast Invidious + Piped backup pool with 5-minute circuit breaker for dead nodes.
 class PipedProvider implements MusicProvider {
   PipedProvider({this.customBaseUrl});
 
   String? customBaseUrl;
+  final Map<String, DateTime> _cooldownUntil = {};
 
-  static const List<String> defaultInstances = [
-    'https://pipedapi.kavin.rocks',
-    'https://pipedapi.tokhmi.xyz',
-    'https://pipedapi.moomoo.me',
-    'https://pipedapi.adminforge.de',
+  static const List<String> defaultInvidiousNodes = [
+    'https://inv.nadeko.net',
+    'https://invidious.nerdvpn.de',
+    'https://yewtu.be',
+  ];
+
+  static const List<String> defaultPipedNodes = [
     'https://api.piped.private.coffee',
   ];
 
@@ -24,17 +27,30 @@ class PipedProvider implements MusicProvider {
   String get id => 'piped';
 
   @override
-  String get displayName => 'Piped Pool';
+  String get displayName => 'Invidious / Piped';
 
-  List<String> get _instances {
-    final list = <String>[];
-    if (customBaseUrl != null && customBaseUrl!.trim().isNotEmpty) {
-      list.add(customBaseUrl!.trim().replaceAll(RegExp(r'/+$'), ''));
+  bool _isAvailable(String base) {
+    final until = _cooldownUntil[base];
+    if (until == null) return true;
+    if (DateTime.now().isAfter(until)) {
+      _cooldownUntil.remove(base);
+      return true;
     }
-    for (final base in defaultInstances) {
-      if (!list.contains(base)) list.add(base);
-    }
-    return list;
+    return false;
+  }
+
+  void _markFailed(String base) {
+    _cooldownUntil[base] = DateTime.now().add(const Duration(minutes: 5));
+  }
+
+  List<String> _healthyNodes(List<String> defaults) {
+    final all = <String>[
+      if (customBaseUrl != null && customBaseUrl!.trim().isNotEmpty)
+        customBaseUrl!.trim().replaceAll(RegExp(r'/+$'), ''),
+      ...defaults,
+    ];
+    final healthy = all.where(_isAvailable).toList();
+    return healthy.isNotEmpty ? healthy : all.take(1).toList();
   }
 
   @override
@@ -42,7 +58,51 @@ class PipedProvider implements MusicProvider {
     final cleanQuery = query.trim();
     if (cleanQuery.isEmpty) return const [];
 
-    for (final base in _instances) {
+    // Try Invidious first
+    for (final base in _healthyNodes(defaultInvidiousNodes)) {
+      try {
+        final res = await _dio.get<List<dynamic>>(
+          '$base/api/v1/search',
+          queryParameters: {'q': cleanQuery, 'type': 'video'},
+        );
+        final list = res.data;
+        if (list == null || list.isEmpty) continue;
+
+        final tracks = <Track>[];
+        for (final raw in list) {
+          if (raw is! Map<String, dynamic>) continue;
+          final vid = (raw['videoId'] ?? '').toString();
+          if (vid.isEmpty) continue;
+          final dur = (raw['lengthSeconds'] as num?)?.toInt() ?? 0;
+          if (dur <= 0) continue;
+
+          final thumbs = raw['videoThumbnails'] as List<dynamic>?;
+          final thumbUrl = (thumbs != null && thumbs.isNotEmpty && thumbs.first is Map)
+              ? ((thumbs.first as Map)['url'] ?? '').toString()
+              : 'https://i.ytimg.com/vi/$vid/hqdefault.jpg';
+
+          tracks.add(
+            Track(
+              id: vid,
+              title: (raw['title'] ?? 'Unknown').toString(),
+              artist: (raw['author'] ?? 'Unknown Artist').toString(),
+              album: 'YouTube Mirror',
+              artworkUrl: thumbUrl,
+              duration: Duration(seconds: dur),
+              provider: id,
+              trackUrl: 'https://youtube.com/watch?v=$vid',
+            ),
+          );
+          if (tracks.length >= limit) break;
+        }
+        if (tracks.isNotEmpty) return tracks;
+      } catch (_) {
+        _markFailed(base);
+      }
+    }
+
+    // Fallback to Piped search
+    for (final base in _healthyNodes(defaultPipedNodes)) {
       try {
         final res = await _dio.get<Map<String, dynamic>>(
           '$base/search',
@@ -57,7 +117,6 @@ class PipedProvider implements MusicProvider {
           final url = (raw['url'] as String?) ?? '';
           final videoId = _extractVideoId(url);
           if (videoId.isEmpty) continue;
-
           final durationSec = (raw['duration'] as num?)?.toInt() ?? 0;
           if (durationSec <= 0) continue;
 
@@ -77,9 +136,10 @@ class PipedProvider implements MusicProvider {
         }
         if (tracks.isNotEmpty) return tracks;
       } catch (_) {
-        // Try next healthy Piped instance
+        _markFailed(base);
       }
     }
+
     return const [];
   }
 
@@ -94,14 +154,46 @@ class PipedProvider implements MusicProvider {
     if (track.provider == 'yt_music' || track.provider == id) {
       videoId = track.id;
     } else {
-      final matches = await search('${track.title} ${track.artist}', limit: 3);
+      final matches = await search('${track.title} ${track.artist}', limit: 2);
       if (matches.isEmpty) return null;
       videoId = matches.first.id;
     }
 
-    for (final base in _instances) {
+    // 1. Try healthy Invidious nodes (returns adaptiveFormats with direct audio URLs)
+    for (final base in _healthyNodes(defaultInvidiousNodes)) {
       try {
-        final res = await _dio.get<Map<String, dynamic>>('$base/streams/$videoId');
+        final res = await _dio.get<Map<String, dynamic>>(
+          '$base/api/v1/videos/$videoId',
+        );
+        final formats = res.data?['adaptiveFormats'] as List<dynamic>?;
+        if (formats != null && formats.isNotEmpty) {
+          final audio = formats
+              .whereType<Map<String, dynamic>>()
+              .where((f) => (f['type'] as String? ?? '').startsWith('audio/'))
+              .toList();
+          if (audio.isNotEmpty) {
+            audio.sort((a, b) {
+              final aMp4 = (a['type'] as String? ?? '').contains('mp4') ? 1 : 0;
+              final bMp4 = (b['type'] as String? ?? '').contains('mp4') ? 1 : 0;
+              if (aMp4 != bMp4) return bMp4.compareTo(aMp4);
+              final aBit = int.tryParse((a['bitrate'] ?? '0').toString()) ?? 0;
+              final bBit = int.tryParse((b['bitrate'] ?? '0').toString()) ?? 0;
+              return bBit.compareTo(aBit);
+            });
+            final url = audio.first['url'] as String?;
+            if (url != null && url.isNotEmpty) return url;
+          }
+        }
+      } catch (_) {
+        _markFailed(base);
+      }
+    }
+
+    // 2. Fallback to healthy Piped nodes
+    for (final base in _healthyNodes(defaultPipedNodes)) {
+      try {
+        final res =
+            await _dio.get<Map<String, dynamic>>('$base/streams/$videoId');
         final streams = res.data?['audioStreams'] as List<dynamic>?;
         if (streams == null || streams.isEmpty) continue;
 
@@ -118,15 +210,29 @@ class PipedProvider implements MusicProvider {
         final url = parsed.first['url'] as String?;
         if (url != null && url.isNotEmpty) return url;
       } catch (_) {
-        // Rotate to next instance
+        _markFailed(base);
       }
     }
+
     return null;
   }
 
   @override
   Future<int> ping() async {
-    for (final base in _instances) {
+    for (final base in _healthyNodes(defaultInvidiousNodes)) {
+      try {
+        final sw = Stopwatch()..start();
+        final res = await _dio.get<List<dynamic>>(
+          '$base/api/v1/search',
+          queryParameters: {'q': 'lofi', 'type': 'video'},
+        );
+        sw.stop();
+        if (res.statusCode == 200) return sw.elapsedMilliseconds;
+      } catch (_) {
+        _markFailed(base);
+      }
+    }
+    for (final base in _healthyNodes(defaultPipedNodes)) {
       try {
         final sw = Stopwatch()..start();
         final res = await _dio.get<Map<String, dynamic>>(
@@ -135,9 +241,11 @@ class PipedProvider implements MusicProvider {
         );
         sw.stop();
         if (res.statusCode == 200) return sw.elapsedMilliseconds;
-      } catch (_) {}
+      } catch (_) {
+        _markFailed(base);
+      }
     }
-    throw Exception('All Piped instances unreachable');
+    throw Exception('All Invidious & Piped mirrors unreachable');
   }
 
   String _extractVideoId(String url) {
