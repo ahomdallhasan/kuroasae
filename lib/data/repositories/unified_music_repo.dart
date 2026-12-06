@@ -9,6 +9,7 @@ import '../providers/audius_provider.dart';
 import '../providers/jiosaavn_provider.dart';
 import '../providers/piped_provider.dart';
 import '../providers/yt_music_provider.dart';
+import '../services/playlist_importer.dart';
 import 'library_repo.dart';
 
 class ResolvedStream {
@@ -209,6 +210,38 @@ class UnifiedMusicRepository {
     );
     return all;
   }
+
+  /// Endless Radio: fetches related tracks for [seed].
+  Future<List<Track>> fetchRelated(
+    Track seed, {
+    required List<ServerConfig> configs,
+  }) async {
+    if (seed.provider == 'yt_music' || seed.provider == 'piped') {
+      try {
+        final related = await _yt
+            .getRelatedTracks(seed.id, limit: 15)
+            .timeout(const Duration(seconds: 7));
+        if (related.isNotEmpty) return related;
+      } catch (_) {}
+    }
+
+    try {
+      final res = await searchAll(
+        '${seed.artist} songs',
+        configs: configs,
+        limitPerProvider: 8,
+      );
+      return res.tracks
+          .where((t) => t.uniqueKey != seed.uniqueKey)
+          .take(15)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  PlaylistImportService get playlistImporter =>
+      PlaylistImportService(ytProvider: _yt);
 
   Future<ResolvedStream?> resolvePlayableStream(
     Track track, {

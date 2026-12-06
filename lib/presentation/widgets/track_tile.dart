@@ -6,6 +6,7 @@ import '../../core/theme/anime_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../domain/models/track.dart';
 import '../../player/player_controller.dart';
+import '../details/collection_browse_screen.dart';
 
 class TrackTile extends ConsumerWidget {
   const TrackTile({
@@ -190,6 +191,50 @@ class TrackTile extends ConsumerWidget {
                   showAddToPlaylistDialog(context, ref, track);
                 },
               ),
+              ListTile(
+                leading: const Icon(Icons.person_rounded, color: Colors.white),
+                title: Text(
+                  'View Artist (${track.artist})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => CollectionBrowseScreen(
+                        kind: CollectionKind.artist,
+                        title: track.artist,
+                        artworkUrl: track.artworkUrl,
+                      ),
+                    ),
+                  );
+                },
+              ),
+              if (track.album.isNotEmpty)
+                ListTile(
+                  leading: const Icon(Icons.album_rounded, color: Colors.white),
+                  title: Text(
+                    'View Album (${track.album})',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => CollectionBrowseScreen(
+                          kind: CollectionKind.album,
+                          title: track.album,
+                          subtitle: track.artist,
+                          artworkUrl: track.artworkUrl,
+                        ),
+                      ),
+                    );
+                  },
+                ),
               ListTile(
                 leading: Icon(
                   isDl ? Icons.delete_outline_rounded : Icons.download_rounded,

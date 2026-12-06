@@ -203,6 +203,146 @@ class YtMusicProvider implements MusicProvider {
     return search('anime opening lofi jpop trending music', limit: limit);
   }
 
+  /// Fetches related "Radio" tracks for Endless Autoplay via WEB_REMIX /next.
+  Future<List<Track>> getRelatedTracks(
+    String videoId, {
+    int limit = 20,
+  }) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      'https://music.youtube.com/youtubei/v1/next?prettyPrint=false',
+      options: Options(
+        headers: const {
+          'Origin': 'https://music.youtube.com',
+          'Referer': 'https://music.youtube.com/',
+          'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        },
+      ),
+      data: {
+        'context': {
+          'client': {
+            'clientName': 'WEB_REMIX',
+            'clientVersion': '1.20250312.01.00',
+            'hl': 'en',
+            'gl': 'US',
+          },
+        },
+        'videoId': videoId,
+        'playlistId': 'RDAMVM$videoId',
+        'isAudioOnly': true,
+      },
+    );
+    return _parsePanelTracks(res.data, skipVideoId: videoId, limit: limit);
+  }
+
+  /// Fetches tracks & playlist title for any YouTube / YT Music playlist ID.
+  Future<({String title, List<Track> tracks})> fetchPlaylist(
+    String playlistId, {
+    int limit = 60,
+  }) async {
+    final res = await _dio.post<Map<String, dynamic>>(
+      'https://music.youtube.com/youtubei/v1/next?prettyPrint=false',
+      options: Options(
+        headers: const {
+          'Origin': 'https://music.youtube.com',
+          'Referer': 'https://music.youtube.com/',
+          'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        },
+      ),
+      data: {
+        'context': {
+          'client': {
+            'clientName': 'WEB_REMIX',
+            'clientVersion': '1.20250312.01.00',
+            'hl': 'en',
+            'gl': 'US',
+          },
+        },
+        'playlistId': playlistId,
+        'isAudioOnly': true,
+      },
+    );
+
+    final subtitleRuns = res.data?['contents']
+        ?['singleColumnMusicWatchNextResultsRenderer']?['tabbedRenderer']
+        ?['watchNextTabbedResultsRenderer']?['tabs']?[0]?['tabRenderer']
+        ?['content']?['musicQueueRenderer']?['header']
+        ?['musicQueueHeaderRenderer']?['subtitle']?['runs'];
+    String title = 'YouTube Playlist';
+    if (subtitleRuns is List && subtitleRuns.isNotEmpty) {
+      final first = subtitleRuns.first;
+      if (first is Map && first['text'] != null) {
+        title = first['text'].toString();
+      }
+    }
+
+    final tracks = _parsePanelTracks(res.data, limit: limit);
+    return (title: title, tracks: tracks);
+  }
+
+  List<Track> _parsePanelTracks(
+    dynamic data, {
+    String? skipVideoId,
+    int limit = 25,
+  }) {
+    final rows = _collectByKey(data, 'playlistPanelVideoRenderer');
+    final tracks = <Track>[];
+    final seen = <String>{};
+
+    for (final r in rows) {
+      final vid = (r['videoId'] ?? '').toString();
+      if (vid.isEmpty || vid == skipVideoId || !seen.add(vid)) continue;
+
+      final titleRuns = r['title']?['runs'] as List<dynamic>?;
+      final title = (titleRuns?.firstOrNull as Map<String, dynamic>?)?['text']
+          ?.toString();
+      if (title == null || title.isEmpty) continue;
+
+      final bylineRuns = r['longBylineText']?['runs'] as List<dynamic>? ??
+          r['shortBylineText']?['runs'] as List<dynamic>? ??
+          const [];
+      final bylineText = bylineRuns
+          .whereType<Map<String, dynamic>>()
+          .map((e) => (e['text'] ?? '').toString())
+          .join('');
+      final parsed = parseYtMusicSubtitle(bylineText);
+
+      final lenText = (r['lengthText']?['runs'] as List<dynamic>?)
+              ?.firstOrNull?['text']
+              ?.toString() ??
+          '';
+      final dur = lenText.isNotEmpty ? parseDurationLabel(lenText) : parsed.duration;
+
+      final thumbs = r['thumbnail']?['thumbnails'] as List<dynamic>?;
+      var thumbUrl = (thumbs != null && thumbs.isNotEmpty)
+          ? (thumbs.last['url'] ?? '').toString()
+          : 'https://i.ytimg.com/vi/$vid/hqdefault.jpg';
+      if (thumbUrl.contains('lh3.googleusercontent.com') &&
+          thumbUrl.contains('=w')) {
+        thumbUrl = thumbUrl.replaceAll(
+          RegExp(r'=w\d+-h\d+[^&]*'),
+          '=w544-h544-l90-rj',
+        );
+      }
+
+      tracks.add(
+        Track(
+          id: vid,
+          title: title,
+          artist: parsed.artist,
+          album: parsed.album,
+          artworkUrl: thumbUrl,
+          duration: dur,
+          provider: id,
+          trackUrl: 'https://music.youtube.com/watch?v=$vid',
+        ),
+      );
+      if (tracks.length >= limit) break;
+    }
+    return tracks;
+  }
+
   @override
   Future<String?> getStreamUrl(Track track) async {
     final extracted = await extractAudio(track);

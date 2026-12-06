@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/anime_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../player/player_controller.dart';
+import '../details/collection_browse_screen.dart';
 import '../widgets/anime_backdrop.dart';
 import '../widgets/track_tile.dart';
 
@@ -124,23 +125,37 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                     duration: const Duration(milliseconds: 280),
                     child: _showLyrics
                         ? _buildLyricsView(player, accent)
-                        : Center(
-                            child: AspectRatio(
-                              aspectRatio: 1,
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(18),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: accent.withValues(alpha: 0.38),
-                                      blurRadius: 34,
-                                      spreadRadius: 2,
-                                    ),
-                                  ],
-                                ),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(18),
-                                  child: TrackArtwork(url: track.artworkUrl),
+                        : GestureDetector(
+                            onHorizontalDragEnd: (details) {
+                              final v = details.primaryVelocity ?? 0;
+                              if (v < -250) {
+                                ref
+                                    .read(playerControllerProvider.notifier)
+                                    .next();
+                              } else if (v > 250) {
+                                ref
+                                    .read(playerControllerProvider.notifier)
+                                    .previous();
+                              }
+                            },
+                            child: Center(
+                              child: AspectRatio(
+                                aspectRatio: 1,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(18),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: accent.withValues(alpha: 0.38),
+                                        blurRadius: 34,
+                                        spreadRadius: 2,
+                                      ),
+                                    ],
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(18),
+                                    child: TrackArtwork(url: track.artworkUrl),
+                                  ),
                                 ),
                               ),
                             ),
@@ -168,13 +183,39 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
                             ),
                           ),
                           const SizedBox(height: 4),
-                          Text(
-                            track.artist,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 14.5,
+                          GestureDetector(
+                            onTap: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => CollectionBrowseScreen(
+                                  kind: CollectionKind.artist,
+                                  title: track.artist,
+                                  artworkUrl: track.artworkUrl,
+                                ),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    track.artist,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                      fontSize: 14.5,
+                                      decoration: TextDecoration.underline,
+                                      decorationColor: Colors.white30,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                const Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: Colors.white54,
+                                  size: 16,
+                                ),
+                              ],
                             ),
                           ),
                         ],
@@ -563,14 +604,37 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen> {
           child: Column(
             children: [
               Padding(
-                padding: const EdgeInsets.all(14),
-                child: Text(
-                  'Up Next (${player.queue.length})',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                  ),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Consumer(
+                  builder: (context, sheetRef, _) {
+                    final livePlayer = sheetRef.watch(playerControllerProvider);
+                    return Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Up Next (${livePlayer.queue.length})',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        const Text(
+                          'Autoplay',
+                          style: TextStyle(color: Colors.white70, fontSize: 12),
+                        ),
+                        const SizedBox(width: 6),
+                        Switch(
+                          value: livePlayer.autoplay,
+                          activeThumbColor: accent,
+                          onChanged: (_) => sheetRef
+                              .read(playerControllerProvider.notifier)
+                              .toggleAutoplay(),
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ),
               const Divider(color: Colors.white12, height: 1),

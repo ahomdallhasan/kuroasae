@@ -2,8 +2,9 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/theme/anime_theme.dart';
 import '../data/providers/lyrics_provider.dart';
@@ -207,6 +208,23 @@ class LibraryNotifier extends Notifier<LibraryState> {
     await refresh();
   }
 
+  Future<({String name, int count, String source})> importPlaylistFromUrl(
+    String url,
+  ) async {
+    final importer = ref.read(musicRepoProvider).playlistImporter;
+    final imported = await importer.importFromUrl(url);
+    await ref.read(libraryRepoProvider).saveImportedPlaylist(
+          name: imported.name,
+          tracks: imported.tracks,
+        );
+    await refresh();
+    return (
+      name: imported.name,
+      count: imported.tracks.length,
+      source: imported.sourceLabel,
+    );
+  }
+
   Future<String?> downloadTrack(Track track) async {
     final key = track.uniqueKey;
     state = LibraryState(
@@ -357,6 +375,7 @@ class PlayerState {
     this.volume = 1.0,
     this.speed = 1.0,
     this.shuffle = false,
+    this.autoplay = true,
     this.repeatMode = RepeatModeState.off,
     this.activeServerLabel,
     this.fallbackUsed = false,
@@ -376,6 +395,7 @@ class PlayerState {
   final double volume;
   final double speed;
   final bool shuffle;
+  final bool autoplay;
   final RepeatModeState repeatMode;
   final String? activeServerLabel;
   final bool fallbackUsed;
@@ -395,6 +415,7 @@ class PlayerState {
     double? volume,
     double? speed,
     bool? shuffle,
+    bool? autoplay,
     RepeatModeState? repeatMode,
     String? activeServerLabel,
     bool? fallbackUsed,
@@ -415,6 +436,7 @@ class PlayerState {
       volume: volume ?? this.volume,
       speed: speed ?? this.speed,
       shuffle: shuffle ?? this.shuffle,
+      autoplay: autoplay ?? this.autoplay,
       repeatMode: repeatMode ?? this.repeatMode,
       activeServerLabel: activeServerLabel ?? this.activeServerLabel,
       fallbackUsed: fallbackUsed ?? this.fallbackUsed,
@@ -427,10 +449,15 @@ class PlayerState {
 }
 
 class PlayerController extends Notifier<PlayerState> {
+  static const MethodChannel _widgetChannel =
+      MethodChannel('com.kuroasae.app/widget');
+  static const String _kAutoplayPref = 'kuroasae_autoplay_enabled';
+
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<Duration?>? _durSub;
   StreamSubscription<bool>? _playSub;
   final Random _rng = Random();
+  bool _fillingRadio = false;
 
   @override
   PlayerState build() {
@@ -451,6 +478,7 @@ class PlayerController extends Notifier<PlayerState> {
     });
     _playSub = handler.player.playingStream.listen((playing) {
       state = state.copyWith(isPlaying: playing);
+      _syncHomeWidget();
     });
 
     ref.onDispose(() {
@@ -459,7 +487,35 @@ class PlayerController extends Notifier<PlayerState> {
       _playSub?.cancel();
     });
 
+    unawaited(_loadAutoplayPref());
     return const PlayerState();
+  }
+
+  Future<void> _loadAutoplayPref() async {
+    final prefs = await SharedPreferences.getInstance();
+    final enabled = prefs.getBool(_kAutoplayPref) ?? true;
+    state = state.copyWith(autoplay: enabled);
+  }
+
+  Future<void> toggleAutoplay() async {
+    final nextVal = !state.autoplay;
+    state = state.copyWith(autoplay: nextVal);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kAutoplayPref, nextVal);
+    if (nextVal) {
+      unawaited(_refillRadioQueueIfNeeded());
+    }
+  }
+
+  void _syncHomeWidget() {
+    final t = state.currentTrack;
+    unawaited(
+      _widgetChannel.invokeMethod<void>('updateWidget', {
+        'title': t?.title ?? 'Kuroasae',
+        'artist': t?.artist ?? 'Tap to play music',
+        'isPlaying': state.isPlaying,
+      }).catchError((_) {}),
+    );
   }
 
   Future<void> playTrack(Track track, {List<Track>? queue}) async {
@@ -596,6 +652,8 @@ class PlayerController extends Notifier<PlayerState> {
     await ref.read(libraryRepoProvider).recordPlay(effectiveTrack);
     unawaited(ref.read(libraryProvider.notifier).refresh());
     _prefetchNextInQueue();
+    _syncHomeWidget();
+    unawaited(_refillRadioQueueIfNeeded());
   }
 
   Future<void> _loadArtworkAccent(Track track) async {
@@ -651,7 +709,8 @@ class PlayerController extends Notifier<PlayerState> {
 
   Future<void> stopAndClear() async {
     await ref.read(audioHandlerProvider).stop();
-    state = const PlayerState();
+    state = PlayerState(autoplay: state.autoplay);
+    _syncHomeWidget();
   }
 
   Future<void> setVolume(double value) async {
@@ -686,6 +745,33 @@ class PlayerController extends Notifier<PlayerState> {
     state = state.copyWith(queue: [...state.queue, track]);
   }
 
+  Future<void> _refillRadioQueueIfNeeded() async {
+    if (!state.autoplay || _fillingRadio) return;
+    final seed = state.currentTrack;
+    if (seed == null) return;
+    if (state.currentIndex < state.queue.length - 2 && state.queue.length > 1) {
+      return;
+    }
+
+    _fillingRadio = true;
+    try {
+      final related = await ref.read(musicRepoProvider).fetchRelated(
+            seed,
+            configs: ref.read(serverConfigsProvider),
+          );
+      if (related.isEmpty) return;
+      final existing = state.queue.map((t) => t.uniqueKey).toSet();
+      final additions =
+          related.where((t) => !existing.contains(t.uniqueKey)).toList();
+      if (additions.isNotEmpty) {
+        state = state.copyWith(queue: [...state.queue, ...additions]);
+        _prefetchNextInQueue();
+      }
+    } finally {
+      _fillingRadio = false;
+    }
+  }
+
   Future<void> next() async {
     if (state.queue.isEmpty) return;
     int nextIdx;
@@ -696,6 +782,13 @@ class PlayerController extends Notifier<PlayerState> {
     } else {
       nextIdx = state.currentIndex + 1;
       if (nextIdx >= state.queue.length) {
+        if (state.autoplay && state.currentTrack != null) {
+          await _refillRadioQueueIfNeeded();
+          if (nextIdx < state.queue.length) {
+            await playTrack(state.queue[nextIdx], queue: state.queue);
+            return;
+          }
+        }
         if (state.repeatMode == RepeatModeState.all) {
           nextIdx = 0;
         } else {

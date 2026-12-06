@@ -47,8 +47,20 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   ),
                 ),
                 IconButton(
-                  icon: const Icon(Icons.add_rounded,
-                      color: Colors.white, size: 28),
+                  icon: const Icon(
+                    Icons.link_rounded,
+                    color: Colors.white,
+                    size: 25,
+                  ),
+                  tooltip: 'Import Spotify / YouTube Playlist',
+                  onPressed: () => _showImportDialog(context),
+                ),
+                IconButton(
+                  icon: const Icon(
+                    Icons.add_rounded,
+                    color: Colors.white,
+                    size: 28,
+                  ),
                   tooltip: 'Create Playlist',
                   onPressed: () async {
                     final name = await showCreatePlaylistDialog(context);
@@ -103,6 +115,63 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
   }
 
+  Future<void> _showImportDialog(BuildContext context) async {
+    final controller = TextEditingController();
+    final url = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A1A26),
+        title: const Text(
+          'Import Playlist',
+          style: TextStyle(color: Colors.white),
+        ),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          style: const TextStyle(color: Colors.white),
+          decoration: const InputDecoration(
+            hintText: 'Paste Spotify or YouTube playlist URL',
+            hintStyle: TextStyle(color: Colors.white38),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Import'),
+          ),
+        ],
+      ),
+    );
+    if (url == null || url.isEmpty || !context.mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Importing playlist tracks...')),
+    );
+    try {
+      final res =
+          await ref.read(libraryProvider.notifier).importPlaylistFromUrl(url);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Imported "${res.name}" (${res.count} tracks from ${res.source})',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Import failed: $e')),
+        );
+      }
+    }
+  }
+
   Widget _pill(String label, int idx, Color accent) {
     final selected = _tabIndex == idx;
     return ChoiceChip(
@@ -133,18 +202,32 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               style: TextStyle(color: Colors.white70, fontSize: 16),
             ),
             const SizedBox(height: 10),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(backgroundColor: accent),
-              onPressed: () async {
-                final name = await showCreatePlaylistDialog(context);
-                if (name != null && name.isNotEmpty) {
-                  await ref
-                      .read(libraryProvider.notifier)
-                      .createPlaylist(name);
-                }
-              },
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Create Playlist'),
+            Wrap(
+              spacing: 10,
+              children: [
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: accent),
+                  onPressed: () async {
+                    final name = await showCreatePlaylistDialog(context);
+                    if (name != null && name.isNotEmpty) {
+                      await ref
+                          .read(libraryProvider.notifier)
+                          .createPlaylist(name);
+                    }
+                  },
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text('Create Playlist'),
+                ),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    side: const BorderSide(color: Colors.white30),
+                  ),
+                  onPressed: () => _showImportDialog(context),
+                  icon: const Icon(Icons.link_rounded),
+                  label: const Text('Import Link'),
+                ),
+              ],
             ),
           ],
         ),
@@ -177,8 +260,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             style: const TextStyle(color: Colors.white60),
           ),
           trailing: IconButton(
-            icon: const Icon(Icons.delete_outline_rounded,
-                color: Colors.white54),
+            icon: const Icon(
+              Icons.delete_outline_rounded,
+              color: Colors.white54,
+            ),
             onPressed: () =>
                 ref.read(libraryProvider.notifier).deletePlaylist(pl.id),
           ),

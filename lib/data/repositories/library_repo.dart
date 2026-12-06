@@ -152,6 +152,36 @@ class LibraryRepository {
     }
   }
 
+  Future<int> saveImportedPlaylist({
+    required String name,
+    required List<Track> tracks,
+  }) async {
+    final cover = tracks
+        .map((t) => t.artworkUrl)
+        .firstWhere((u) => u.isNotEmpty, orElse: () => '');
+    final playlistId = await createPlaylist(
+      name,
+      coverUrl: cover.isEmpty ? null : cover,
+    );
+    final db = await LocalDb.instance;
+    final baseTime = DateTime.now().millisecondsSinceEpoch;
+    for (var i = 0; i < tracks.length; i++) {
+      final track = tracks[i];
+      await upsertTrack(track);
+      await db.insert(
+        'playlist_tracks',
+        {
+          'playlist_id': playlistId,
+          'unique_key': track.uniqueKey,
+          'position': i,
+          'added_at': baseTime - i,
+        },
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
+    return playlistId;
+  }
+
   Future<void> removeTrackFromPlaylist(int playlistId, String uniqueKey) async {
     final db = await LocalDb.instance;
     await db.delete(

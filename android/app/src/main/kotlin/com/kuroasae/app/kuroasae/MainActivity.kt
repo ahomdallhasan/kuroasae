@@ -65,5 +65,26 @@ class MainActivity : AudioServiceActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.kuroasae.app/widget"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "updateWidget" -> {
+                    val title = call.argument<String>("title") ?: "Kuroasae"
+                    val artist = call.argument<String>("artist") ?: "Tap to play music"
+                    val isPlaying = call.argument<Boolean>("isPlaying") ?: false
+                    KuroasaeWidgetProvider.saveState(
+                        this,
+                        title = title,
+                        artist = artist,
+                        isPlaying = isPlaying,
+                    )
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 }

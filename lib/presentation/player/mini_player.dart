@@ -29,6 +29,14 @@ class MiniPlayer extends ConsumerWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       child: GestureDetector(
+        onHorizontalDragEnd: (details) {
+          final v = details.primaryVelocity ?? 0;
+          if (v < -250) {
+            ref.read(playerControllerProvider.notifier).next();
+          } else if (v > 250) {
+            ref.read(playerControllerProvider.notifier).previous();
+          }
+        },
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute<void>(
             fullscreenDialog: true,
